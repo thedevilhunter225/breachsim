@@ -90,7 +90,7 @@ isodate==0.7.2
     #   azure-keyvault-secrets
     #   azure-servicebus
     #   azure-storage-blob
-joserfc==1.7.6
+joserfc==1.7.7
     # via breachsim-backend (pyproject.toml)
 mako==1.4.1
     # via alembic
