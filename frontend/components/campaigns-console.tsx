@@ -97,7 +97,6 @@ export function CampaignsConsole() {
     description: "",
     channel: "email",
     scenario_id: "",
-    requires_second_approval: false,
     sandbox_mode: true,
     learning_objective: "Recognize social engineering patterns.",
     landing_domain_id: "",
@@ -152,13 +151,7 @@ export function CampaignsConsole() {
   function updateChannel(channel: string) {
     const next = scenarios.find((scenario) => scenario.channel === channel)?.id ?? "";
     const sandboxMode = channel === "email" || channel === "qr" ? form.sandbox_mode : true;
-    setForm({
-      ...form,
-      channel,
-      scenario_id: next,
-      sandbox_mode: sandboxMode,
-      requires_second_approval: sandboxMode ? form.sandbox_mode && form.requires_second_approval : true,
-    });
+    setForm({ ...form, channel, scenario_id: next, sandbox_mode: sandboxMode });
   }
 
   async function runAction<T>(key: string, action: () => Promise<T>, success: string | ((result: T) => string)) {
@@ -188,7 +181,6 @@ export function CampaignsConsole() {
           throttling_per_hour: 25,
           target_employee_ids: selectedEmployees,
           scenario_ids: [form.scenario_id],
-          requires_second_approval: !form.sandbox_mode || form.requires_second_approval,
           sandbox_mode: form.sandbox_mode,
           learning_objective: form.learning_objective,
           target_filters: { created_from_ui: true },
@@ -307,11 +299,7 @@ export function CampaignsConsole() {
                   type="checkbox"
                   checked={!form.sandbox_mode}
                   disabled={form.channel !== "email" && form.channel !== "qr"}
-                  onChange={(event) => setForm({
-                    ...form,
-                    sandbox_mode: !event.target.checked,
-                    requires_second_approval: event.target.checked,
-                  })}
+                  onChange={(event) => setForm({ ...form, sandbox_mode: !event.target.checked })}
                 />
                 <span>
                   <span className="block text-sm font-semibold text-ink">Live enterprise delivery</span>
@@ -466,24 +454,10 @@ export function CampaignsConsole() {
               </div>
             </div>
 
-            {form.sandbox_mode ? (
-              <label className="flex cursor-pointer items-center gap-2.5 text-[0.82rem] text-muted">
-                <input
-                  type="checkbox"
-                  checked={form.requires_second_approval}
-                  onChange={(event) => setForm({ ...form, requires_second_approval: event.target.checked })}
-                />
-                <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck size={14} className="text-brand-500" />
-                  Require a second administrator approval for this sandbox campaign
-                </span>
-              </label>
-            ) : (
-              <p className="flex items-center gap-1.5 text-[0.82rem] text-muted">
-                <ShieldCheck size={14} className="shrink-0 text-brand-500" />
-                Live delivery requires approval from two different administrators.
-              </p>
-            )}
+            <p className="flex items-center gap-1.5 text-[0.82rem] text-muted">
+              <ShieldCheck size={14} className="shrink-0 text-brand-500" />
+              One administrator approves the campaign before it can launch.
+            </p>
 
             <div>
               <label className="field-label" htmlFor="campaign-objective">
@@ -534,14 +508,7 @@ export function CampaignsConsole() {
               const attempt = attempts.find((row) => row.campaign_id === campaign.id);
               const latestRun = runs.filter((row) => row.campaign_id === campaign.id).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
               const launchable = campaign.status === "approved" || campaign.status === "scheduled";
-              const needsTwoApprovals = !campaign.sandbox_mode || campaign.requires_second_approval;
-              const twoApprovalsRecorded = Boolean(
-                campaign.approved_by_user_id &&
-                campaign.second_approved_by_user_id &&
-                campaign.approved_by_user_id !== campaign.second_approved_by_user_id,
-              );
-              const deliverable = !campaign.sandbox_mode && (campaign.channel === "email" || campaign.channel === "qr") && launchable && twoApprovalsRecorded;
-              const needsReviewRequest = !campaign.sandbox_mode && launchable && !twoApprovalsRecorded;
+              const deliverable = !campaign.sandbox_mode && (campaign.channel === "email" || campaign.channel === "qr") && launchable;
 
               return (
                 <article key={campaign.id} className="card overflow-hidden">
@@ -553,14 +520,6 @@ export function CampaignsConsole() {
                           {meta.label}
                         </span>
                         <StatusBadge value={campaign.status} />
-                        {needsTwoApprovals ? (
-                          <span className="badge badge-neutral">
-                            <ShieldCheck size={11} />
-                            {campaign.status === "pending_approval" || needsReviewRequest
-                              ? `${campaign.approved_by_user_id ? 1 : 0} of 2 approvals`
-                              : "Dual approval"}
-                          </span>
-                        ) : null}
                       </div>
                       <h3 className="display-font mt-2.5 text-lg font-bold text-ink">{campaign.name}</h3>
                       {campaign.description ? (
@@ -599,7 +558,7 @@ export function CampaignsConsole() {
                   ) : null}
 
                   <div className="flex flex-wrap gap-2.5 p-5">
-                    {canManage && (campaign.status === "draft" || needsReviewRequest) ? (
+                    {canManage && campaign.status === "draft" ? (
                       <button
                         type="button"
                         className="btn-secondary btn-sm"
@@ -616,9 +575,7 @@ export function CampaignsConsole() {
                       </button>
                     ) : null}
 
-                    {canApprove &&
-                    campaign.status === "pending_approval" &&
-                    !(needsTwoApprovals && campaign.approved_by_user_id === session?.user.id) ? (
+                    {canApprove && campaign.status === "pending_approval" ? (
                       <button
                         type="button"
                         className="btn-primary btn-sm"
@@ -627,10 +584,7 @@ export function CampaignsConsole() {
                           void runAction(
                             campaign.id,
                             () => approveCampaign(session!.access_token, campaign.id),
-                            (updated) =>
-                              updated.status === "approved"
-                                ? "Campaign approved and ready to launch."
-                                : "First approval recorded. A different administrator must give the second approval.",
+                            "Campaign approved and ready to launch.",
                           )
                         }
                       >

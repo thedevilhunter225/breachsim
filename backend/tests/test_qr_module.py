@@ -33,7 +33,7 @@ def _approved_qr_campaign(client, admin_headers, *, name: str, sandbox_mode: boo
     )
     assert scenario_response.status_code == 201, scenario_response.text
     scenario_id = scenario_response.json()["id"]
-    reviewer = login(client, "reviewer@breachsim-lab.com", "Reviewer123!")  # two-person rule
+    reviewer = login(client, "reviewer@breachsim-lab.com", "Reviewer123!")
     assert client.post(f"/api/v1/scenarios/{scenario_id}/approve", headers=reviewer).status_code == 200
 
     campaign_response = client.post(
@@ -57,10 +57,6 @@ def _approved_qr_campaign(client, admin_headers, *, name: str, sandbox_mode: boo
     campaign_id = campaign_response.json()["id"]
     assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=admin_headers).status_code == 200
     assert client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers).status_code == 200
-    if not sandbox_mode:
-        second = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer)
-        assert second.status_code == 200, second.text
-        assert second.json()["status"] == "approved"
     return employee, campaign_id
 
 

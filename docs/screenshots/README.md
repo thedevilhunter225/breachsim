@@ -17,7 +17,7 @@ Captures are full-page at 1440 CSS px, 2× device scale (so they stay sharp when
 | `01-login.png` | Sign-in | Brand landing and admin sign-in |
 | `02-dashboard.png` | Command Center | KPIs, event trend, risk composition, five-channel coverage |
 | `03-scenario-studio.png` | Scenario Studio | Channel picker, persona selection, generated branching script |
-| `04-campaigns.png` | Campaigns | Composer, dual approval, per-channel delivery previews |
+| `04-campaigns.png` | Campaigns | Composer, approval, per-channel delivery previews |
 | `05-personas.png` | Personas | Impersonation consent registry and org-level switch |
 | `06-controls.png` | Controls | Channel and theme permissions, hard blocks, launch rules |
 | `07-analytics.png` | Analytics | Event trend, risk banding, per-channel failure/resilience |

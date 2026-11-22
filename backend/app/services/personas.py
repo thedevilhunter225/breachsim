@@ -2,8 +2,9 @@
 
 A deepfake simulation imitates somebody. That is the feature, and it is also the risk.
 This service is the single gate every impersonation scenario must pass: a scenario can
-only be generated against a persona that is registered, approved by an admin who is not
-the persona's creator, and inside a live consent window.
+only be generated against a persona that is registered, approved by an admin, and inside
+a live consent window. One admin may register and approve a persona, so a company with a
+single administrator can run these channels; the consent checks below still apply.
 
 Two persona kinds are supported:
 
@@ -160,11 +161,6 @@ def create_persona(db: Session, *, actor, payload) -> ImpersonationPersona:
 def approve_persona(db: Session, *, persona: ImpersonationPersona, actor) -> ImpersonationPersona:
     if persona.status == PersonaStatus.REVOKED:
         raise PersonaGuardrailError("A revoked persona cannot be re-approved. Register a new one.")
-    if persona.created_by_user_id == actor.id:
-        raise PersonaGuardrailError(
-            "Impersonation personas require review by a second admin. "
-            "The admin who registered a persona cannot approve it."
-        )
     if persona.is_real_person:
         expires_at = _aware(persona.consent_expires_at)
         if not persona.consent_reference:
@@ -256,7 +252,7 @@ def resolve_persona_for_scenario(
         )
     if persona.status != PersonaStatus.APPROVED:
         raise PersonaGuardrailError(
-            f"Persona '{persona.display_name}' is '{persona.status.value}' and has not been approved by a second admin."
+            f"Persona '{persona.display_name}' is '{persona.status.value}' and has not been approved by an admin."
         )
     if persona.is_real_person and not persona.consent_reference:
         raise PersonaGuardrailError(

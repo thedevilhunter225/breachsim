@@ -41,7 +41,7 @@ def _register_persona(client: TestClient, headers: dict[str, str], **overrides) 
 
 
 def _approve_persona(client: TestClient, persona_id: str) -> dict:
-    # Approval must come from a different admin than the one who registered it.
+    # Any admin may approve; the reviewer account shows a different admin works too.
     reviewer = login(client, "reviewer@breachsim-lab.com", "Reviewer123!")
     response = client.post(f"/api/v1/personas/{persona_id}/approve", headers=reviewer)
     assert response.status_code == 200, response.text
@@ -75,11 +75,32 @@ def test_real_person_persona_requires_consent_reference(client: TestClient, admi
     assert "consent reference" in response.text.lower()
 
 
-def test_persona_cannot_be_approved_by_its_own_creator(client: TestClient, admin_headers):
+def test_a_single_admin_can_register_and_approve_a_persona(client: TestClient, admin_headers):
     persona = _register_persona(client, admin_headers, display_name="Self Approval Test")
     response = client.post(f"/api/v1/personas/{persona['id']}/approve", headers=admin_headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "approved"
+
+
+def test_single_admin_persona_approval_still_requires_live_consent(client: TestClient, admin_headers):
+    from app.db.session import SessionLocal
+    from app.models.entities import ImpersonationPersona
+
+    persona = _register_persona(
+        client,
+        admin_headers,
+        display_name="Expired Consent Self Approval",
+        is_real_person=True,
+        consent_reference=f"CONSENT-{uuid.uuid4().hex[:8]}",
+        consent_expires_at=_iso(1),
+    )
+    with SessionLocal() as db:
+        row = db.get(ImpersonationPersona, uuid.UUID(persona["id"]))
+        row.consent_expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+        db.commit()
+    response = client.post(f"/api/v1/personas/{persona['id']}/approve", headers=admin_headers)
     assert response.status_code == 400
-    assert "second admin" in response.text.lower()
+    assert "consent window" in response.text.lower()
 
 
 def test_expired_consent_blocks_scenario_generation(client: TestClient, admin_headers, manager_headers):

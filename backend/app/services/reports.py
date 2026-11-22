@@ -314,14 +314,11 @@ def build_campaign_html(db: Session, organization_id, campaign_id, *, include_id
 
     approvals = [
         ("Created by", users.get(str(campaign.created_by_user_id), "-")),
-        ("First approval", users.get(str(campaign.approved_by_user_id), "Not recorded")),
-        (
-            "Second approval",
-            users.get(str(campaign.second_approved_by_user_id), "Not required")
-            if not campaign.requires_second_approval or campaign.second_approved_by_user_id
-            else "Outstanding",
-        ),
+        ("Approved by", users.get(str(campaign.approved_by_user_id), "Not recorded")),
     ]
+    if campaign.second_approved_by_user_id:
+        # Campaigns approved before single-admin approval may carry a second approver.
+        approvals.append(("Second approval", users.get(str(campaign.second_approved_by_user_id), "-")))
 
     persona_block = ""
     if persona:
@@ -453,7 +450,6 @@ def build_campaign_html(db: Session, organization_id, campaign_id, *, include_id
     <h2>Authorization chain</h2>
     <table class="kv">
       {''.join(f'<tr><th>{esc(label)}</th><td>{esc(value)}</td></tr>' for label, value in approvals)}
-      <tr><th>Two-person rule</th><td>{"Required" if campaign.requires_second_approval else "Waived for this campaign"}</td></tr>
       <tr><th>Learning objective</th><td>{esc(campaign.learning_objective)}</td></tr>
       <tr><th>Scenario</th><td>{esc(scenario.title if scenario else "-")}</td></tr>
       <tr><th>Theme / difficulty</th><td>{esc(scenario.theme if scenario else "-")} · {esc(scenario.difficulty_level.value if scenario else "-")}</td></tr>

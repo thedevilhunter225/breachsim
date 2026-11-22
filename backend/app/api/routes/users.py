@@ -134,10 +134,11 @@ def update_user(
         and UserRole.ADMIN.value in current_roles
         and (not next_active or UserRole.ADMIN.value not in next_roles)
     )
-    if removes_active_admin and _active_admin_count(db, actor.organization_id) <= 2:
+    # A company may run BreachSim with a single administrator, but never with none.
+    if removes_active_admin and _active_admin_count(db, actor.organization_id) <= 1:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="At least two active administrators are required for separation of duties",
+            detail="At least one active administrator is required",
         )
 
     if payload.full_name is not None:

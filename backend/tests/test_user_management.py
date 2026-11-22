@@ -61,16 +61,46 @@ def test_password_reset_revokes_sessions_and_allows_new_password(client, admin_h
     ).status_code == 200
 
 
-def test_two_active_administrators_are_preserved(client, admin_headers):
+def test_the_last_active_administrator_is_preserved(client, admin_headers, monkeypatch):
+    from app.api.routes import users as users_routes
+
     users = client.get("/api/v1/users", headers=admin_headers).json()
     reviewer = next(user for user in users if user["email"] == "reviewer@breachsim-lab.com")
+    # Pretend the reviewer is the organisation's only administrator, without changing
+    # the shared seeded accounts other tests sign in with.
+    monkeypatch.setattr(users_routes, "_active_admin_count", lambda db, organization_id: 1)
     response = client.patch(
         f"/api/v1/users/{reviewer['id']}",
         headers=admin_headers,
         json={"is_active": False},
     )
     assert response.status_code == 400
-    assert "two active administrators" in response.text
+    assert "at least one active administrator" in response.text.lower()
+
+
+def test_an_organisation_may_go_down_to_one_administrator(client, admin_headers, monkeypatch):
+    from app.api.routes import users as users_routes
+
+    created = client.post(
+        "/api/v1/users",
+        headers=admin_headers,
+        json={
+            "email": "temporary.admin@example.com",
+            "full_name": "Temporary Admin",
+            "password": "TemporaryAdmin73!",
+            "roles": ["admin"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    # Two admins in total: removing one leaves a single administrator, which is allowed.
+    monkeypatch.setattr(users_routes, "_active_admin_count", lambda db, organization_id: 2)
+    response = client.patch(
+        f"/api/v1/users/{created.json()['id']}",
+        headers=admin_headers,
+        json={"is_active": False},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["is_active"] is False
 
 
 def test_named_risk_recommendations_require_dedicated_identity_role(client, admin_headers):

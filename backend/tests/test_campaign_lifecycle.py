@@ -1,6 +1,12 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from app.services.campaign_approvals import require_campaign_approval
 
 
 def _approved_scenario(client, manager_headers, admin_headers) -> tuple[str, str]:
@@ -14,7 +20,7 @@ def _approved_scenario(client, manager_headers, admin_headers) -> tuple[str, str
     return employee["id"], scenario["id"]
 
 
-def _campaign(client, manager_headers, employee_id: str, scenario_id: str, *, second_approval: bool) -> dict:
+def _campaign(client, manager_headers, employee_id: str, scenario_id: str, **extra) -> dict:
     response = client.post(
         "/api/v1/campaigns",
         json={
@@ -22,7 +28,7 @@ def _campaign(client, manager_headers, employee_id: str, scenario_id: str, *, se
             "channel": "email",
             "target_employee_ids": [employee_id],
             "scenario_ids": [scenario_id],
-            "requires_second_approval": second_approval,
+            **extra,
         },
         headers=manager_headers,
     )
@@ -32,7 +38,7 @@ def _campaign(client, manager_headers, employee_id: str, scenario_id: str, *, se
 
 def test_active_campaign_can_be_completed_and_not_relaunched(client, admin_headers, manager_headers, auditor_headers):
     employee_id, scenario_id = _approved_scenario(client, manager_headers, admin_headers)
-    campaign = _campaign(client, manager_headers, employee_id, scenario_id, second_approval=False)
+    campaign = _campaign(client, manager_headers, employee_id, scenario_id)
     campaign_id = campaign["id"]
 
     early = client.post(f"/api/v1/campaigns/{campaign_id}/complete", headers=manager_headers)
@@ -52,27 +58,22 @@ def test_active_campaign_can_be_completed_and_not_relaunched(client, admin_heade
     assert relaunch.status_code == 400
 
 
-def test_first_approval_is_visible_until_a_second_admin_approves(
-    client, admin_headers, manager_headers, reviewer_headers
-):
+def test_one_admin_approval_is_enough_even_if_a_second_was_requested(client, admin_headers, manager_headers):
     employee_id, scenario_id = _approved_scenario(client, manager_headers, admin_headers)
-    campaign = _campaign(client, manager_headers, employee_id, scenario_id, second_approval=True)
+    # Older clients may still send the retired flag; it no longer adds a second step.
+    campaign = _campaign(client, manager_headers, employee_id, scenario_id, requires_second_approval=True)
+    assert campaign["requires_second_approval"] is False
     campaign_id = campaign["id"]
     client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=manager_headers)
 
-    first = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers).json()
-    assert first["status"] == "pending_approval"
-    assert first["approved_by_user_id"] is not None
-    assert first["second_approved_by_user_id"] is None
-
-    second = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer_headers).json()
-    assert second["status"] == "approved"
-    assert second["second_approved_by_user_id"] is not None
+    approved = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["approved_by_user_id"] is not None
+    assert approved.json()["second_approved_by_user_id"] is None
 
 
-def test_live_campaign_requires_an_independent_admin_even_if_scenario_author_approves(
-    client, admin_headers, reviewer_headers
-):
+def test_a_single_admin_can_author_approve_and_launch_a_live_campaign(client, admin_headers):
     employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
     scenario_response = client.post(
         "/api/v1/scenarios/generate",
@@ -81,8 +82,7 @@ def test_live_campaign_requires_an_independent_admin_even_if_scenario_author_app
     )
     assert scenario_response.status_code == 201, scenario_response.text
     scenario_id = scenario_response.json()["id"]
-    self_approval = client.post(f"/api/v1/scenarios/{scenario_id}/approve", headers=admin_headers)
-    assert self_approval.status_code == 200, self_approval.text
+    assert client.post(f"/api/v1/scenarios/{scenario_id}/approve", headers=admin_headers).status_code == 200
 
     created = client.post(
         "/api/v1/campaigns",
@@ -92,26 +92,26 @@ def test_live_campaign_requires_an_independent_admin_even_if_scenario_author_app
             "target_employee_ids": [employee["id"]],
             "scenario_ids": [scenario_id],
             "sandbox_mode": False,
-            "requires_second_approval": False,
         },
         headers=admin_headers,
     )
     assert created.status_code == 201, created.text
-    assert created.json()["requires_second_approval"] is True
+    assert created.json()["requires_second_approval"] is False
     campaign_id = created.json()["id"]
-    assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=admin_headers).status_code == 200
-    first = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
-    assert first.status_code == 200 and first.json()["status"] == "pending_approval"
-    assert client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers).status_code == 400
+
     premature = client.post(
         f"/api/v1/campaigns/{campaign_id}/runs",
         json={},
         headers={**admin_headers, "Idempotency-Key": f"premature-{uuid.uuid4()}"},
     )
     assert premature.status_code == 409
+    assert "approved" in premature.json()["detail"]
 
-    second = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer_headers)
-    assert second.status_code == 200 and second.json()["status"] == "approved"
+    assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=admin_headers).status_code == 200
+    approved = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
+    assert approved.status_code == 200 and approved.json()["status"] == "approved", approved.text
+
+    # The approval gate passes; the run now stops only at the missing mail connection.
     checked = client.post(
         f"/api/v1/campaigns/{campaign_id}/runs",
         json={},
@@ -121,9 +121,7 @@ def test_live_campaign_requires_an_independent_admin_even_if_scenario_author_app
     assert "healthy email connection" in checked.json()["detail"]
 
 
-def test_lab_adapter_refuses_outbound_without_an_independent_campaign_approval(
-    client, admin_headers, reviewer_headers, monkeypatch
-):
+def test_lab_adapter_sends_after_one_admin_approval(client, admin_headers, monkeypatch):
     from app.services import delivery
 
     department = client.get("/api/v1/departments", headers=admin_headers).json()[0]
@@ -155,7 +153,6 @@ def test_lab_adapter_refuses_outbound_without_an_independent_campaign_approval(
             "target_employee_ids": [employee["id"]],
             "scenario_ids": [scenario["id"]],
             "sandbox_mode": True,
-            "requires_second_approval": False,
         },
         headers=admin_headers,
     ).json()
@@ -166,27 +163,23 @@ def test_lab_adapter_refuses_outbound_without_an_independent_campaign_approval(
     sent = []
     monkeypatch.setattr(delivery, "_outbound_available", lambda channel, organization: True)
     monkeypatch.setattr(delivery, "send_lab_email", lambda **kwargs: sent.append(kwargs))
-    blocked = client.post(f"/api/v1/campaigns/{campaign_id}/deliver", headers=admin_headers)
-    assert blocked.status_code == 409
-    assert "two different administrators" in blocked.json()["detail"]
-    assert sent == []
-
-    updated = client.patch(
-        f"/api/v1/campaigns/{campaign_id}", json={"requires_second_approval": True}, headers=admin_headers
-    )
-    assert updated.status_code == 200, updated.text
-    second = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer_headers)
-    assert second.status_code == 200 and second.json()["second_approved_by_user_id"] is not None
     delivered = client.post(f"/api/v1/campaigns/{campaign_id}/deliver", headers=admin_headers)
     assert delivered.status_code == 200, delivered.text
     assert len(sent) == 1
 
 
+def test_delivery_refuses_a_campaign_without_an_approver():
+    with pytest.raises(HTTPException) as refused:
+        require_campaign_approval(SimpleNamespace(approved_by_user_id=None))
+    assert refused.value.status_code == 409
+    require_campaign_approval(SimpleNamespace(approved_by_user_id=uuid.uuid4()))
+
+
 def test_switching_an_approved_sandbox_campaign_to_live_requires_fresh_review(
-    client, admin_headers, manager_headers, reviewer_headers
+    client, admin_headers, manager_headers
 ):
     employee_id, scenario_id = _approved_scenario(client, manager_headers, admin_headers)
-    campaign = _campaign(client, manager_headers, employee_id, scenario_id, second_approval=False)
+    campaign = _campaign(client, manager_headers, employee_id, scenario_id)
     campaign_id = campaign["id"]
     assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=manager_headers).status_code == 200
     approved = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
@@ -194,23 +187,18 @@ def test_switching_an_approved_sandbox_campaign_to_live_requires_fresh_review(
 
     switched = client.patch(
         f"/api/v1/campaigns/{campaign_id}",
-        json={"sandbox_mode": False, "requires_second_approval": False},
+        json={"sandbox_mode": False},
         headers=manager_headers,
     )
     assert switched.status_code == 200, switched.text
-    assert switched.json()["requires_second_approval"] is True
     assert switched.json()["status"] == "pending_approval"
     assert switched.json()["approved_by_user_id"] is None
 
-    first = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
-    assert first.status_code == 200 and first.json()["status"] == "pending_approval"
-    second = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer_headers)
-    assert second.status_code == 200 and second.json()["status"] == "approved"
+    reapproved = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
+    assert reapproved.status_code == 200 and reapproved.json()["status"] == "approved"
 
 
-def test_editing_approved_scenario_resets_linked_live_campaign_approvals(
-    client, admin_headers, reviewer_headers
-):
+def test_editing_approved_scenario_resets_linked_live_campaign_approvals(client, admin_headers):
     employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
     generated = client.post(
         "/api/v1/scenarios/generate",
@@ -234,8 +222,7 @@ def test_editing_approved_scenario_resets_linked_live_campaign_approvals(
     assert created.status_code == 201, created.text
     campaign_id = created.json()["id"]
     assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=admin_headers).status_code == 200
-    assert client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers).status_code == 200
-    approved = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer_headers)
+    approved = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
 
     edited = client.patch(
@@ -253,7 +240,6 @@ def test_editing_approved_scenario_resets_linked_live_campaign_approvals(
     campaign = client.get(f"/api/v1/campaigns/{campaign_id}", headers=admin_headers).json()
     assert campaign["status"] == "pending_approval"
     assert campaign["approved_by_user_id"] is None
-    assert campaign["second_approved_by_user_id"] is None
     blocked = client.post(
         f"/api/v1/campaigns/{campaign_id}/runs",
         json={},

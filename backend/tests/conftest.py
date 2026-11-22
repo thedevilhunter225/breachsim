@@ -62,5 +62,5 @@ def auditor_headers(client: TestClient) -> dict[str, str]:
 
 @pytest.fixture()
 def reviewer_headers(client: TestClient) -> dict[str, str]:
-    """The seeded second administrator, for two-person approvals."""
+    """A second seeded administrator, for tests that need another admin account."""
     return login(client, "reviewer@breachsim-lab.com", "Reviewer123!")

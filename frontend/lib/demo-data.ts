@@ -112,7 +112,7 @@ export const demoCampaigns = [
     status: "approved",
     schedule_at: "2026-03-18T09:00:00Z",
     throttling_per_hour: 25,
-    requires_second_approval: true,
+    requires_second_approval: false,
     sandbox_mode: true,
     learning_objective: "Recognize finance-targeted approval lures.",
     target_count: 14,

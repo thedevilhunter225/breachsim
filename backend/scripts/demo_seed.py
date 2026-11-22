@@ -165,7 +165,7 @@ def ensure_personas(api: Api) -> dict[str, str]:
         payload = dict(spec)
         payload["consent_expires_at"] = (datetime.now(timezone.utc) + timedelta(days=90)).isoformat()
         created = api.call("POST", "/personas", role="admin", json=payload)
-        # Approval must come from a different administrator than the creator.
+        # Any administrator may approve, including the one who registered the persona.
         approved = api.call("POST", f"/personas/{created['id']}/approve", role="reviewer")
         step(f"Registered and approved '{approved['display_name']}' ({approved['modality']}).")
         resolved[key] = approved["id"]

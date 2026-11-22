@@ -3,7 +3,7 @@
 Before approval, confirm an approved scenario/template, active recipient/sender/landing
 domains, a healthy provider, current authorization, opt-outs/exclusions, working hours,
 the scheduled start and hourly limit, and the rolling 30-day per-employee frequency cap
-before publishing delivery work. Two different administrators must approve live delivery.
+before publishing delivery work. One administrator's approval is required before delivery.
 Customer administrators manage pre-campaign exclusions in **Launch setup**; only a keyed
 email digest is persisted, and removing an exclusion deactivates it without destroying audit history.
 

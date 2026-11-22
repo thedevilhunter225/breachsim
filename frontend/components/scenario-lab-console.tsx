@@ -388,7 +388,7 @@ export function ScenarioLabConsole() {
                   </div>
                   <p className="mt-1.5 text-[0.79rem] leading-relaxed text-muted">
                     {activeChannel.label} simulations imitate a specific identity, so they require a persona that has
-                    been registered and approved by a second administrator.
+                    been registered and approved by an administrator.
                   </p>
                   <Link href="/personas" className="btn-secondary btn-sm mt-3">
                     <UserRoundCheck size={13} />

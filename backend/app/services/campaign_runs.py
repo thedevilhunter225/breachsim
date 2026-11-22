@@ -46,7 +46,7 @@ from app.models.enums import (
     VerificationStatus,
 )
 from app.services.audit import audit_log
-from app.services.campaign_approvals import require_independent_live_approval
+from app.services.campaign_approvals import require_campaign_approval
 from app.services.domains import ensure_platform_landing_domain, public_origin
 from app.services.email_providers import EmailEnvelope, ProviderError, provider_for_connection
 from app.services.email_rendering import render_campaign_email
@@ -171,8 +171,7 @@ def _load_launch_components(db: Session, *, campaign_id, actor):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Enterprise runs currently support Email and QR")
     if campaign.status not in {CampaignStatus.APPROVED, CampaignStatus.SCHEDULED}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Campaign must be approved before launch")
-    if not campaign.sandbox_mode:
-        require_independent_live_approval(db, campaign)
+    require_campaign_approval(campaign)
     if not campaign.targets or not campaign.scenario_links:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Campaign requires targets and a scenario")
     if len(campaign.targets) > settings.max_campaign_recipients:

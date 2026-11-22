@@ -67,7 +67,7 @@ SMS, voice-call and synthetic-media (cloned voice or video) simulations are not 
 - Allowed difficulty levels: ☐ Low ☐ Medium ☐ High
 - Prohibited words and topics, in addition to BreachSim's defaults: ______________________
 - Simulations must not impersonate real third-party brands, public authorities, law enforcement, healthcare providers or real individuals.
-- Live campaigns require approval from two different administrators before delivery. An administrator may approve a scenario they authored.
+- Each campaign requires approval from an administrator before delivery. One administrator may approve both the scenario and the campaign.
 - Customer administrators authorized to approve content and campaigns: ______________________
 
 ## 8. Exclusions

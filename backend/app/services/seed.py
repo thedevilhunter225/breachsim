@@ -298,7 +298,6 @@ def ensure_demo_directory_data(db: Session, organization: Organization, users: d
     finance_profile = sample_targets[0].context_profiles[0]
     manager = users["manager@breachsim-lab.com"]
     admin = users["admin@breachsim-lab.com"]
-    reviewer = users["reviewer@breachsim-lab.com"]
 
     scenario = Scenario(
         organization_id=organization.id,
@@ -337,14 +336,13 @@ def ensure_demo_directory_data(db: Session, organization: Organization, users: d
         organization_id=organization.id,
         created_by_user_id=manager.id,
         approved_by_user_id=admin.id,
-        second_approved_by_user_id=reviewer.id,
         name="Quarterly Finance Awareness Drill",
         description="Seeded sandbox campaign for the FYP demo.",
         channel=Channel.EMAIL,
         campaign_type=CampaignType.ONE_TIME,
         status=CampaignStatus.APPROVED,
         throttling_per_hour=25,
-        requires_second_approval=True,
+        requires_second_approval=False,
         sandbox_mode=True,
         learning_objective="Recognize finance-targeted approval lures.",
         target_filters={"department": "Finance"},

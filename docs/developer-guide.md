@@ -23,6 +23,6 @@
 ## Seeded users
 
 - Admin: `admin@breachsim-lab.com` / `Admin123!`
-- Second admin reviewer: `reviewer@breachsim-lab.com` / `Reviewer123!`
+- Additional admin (reviewer): `reviewer@breachsim-lab.com` / `Reviewer123!`
 - Campaign manager: `manager@breachsim-lab.com` / `Manager123!`
 - Auditor: `auditor@breachsim-lab.com` / `Auditor123!`

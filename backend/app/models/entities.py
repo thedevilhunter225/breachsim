@@ -570,7 +570,7 @@ class Campaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[CampaignStatus] = mapped_column(Enum(CampaignStatus), default=CampaignStatus.DRAFT, index=True)
     schedule_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     throttling_per_hour: Mapped[int] = mapped_column(Integer, default=25)
-    requires_second_approval: Mapped[bool] = mapped_column(Boolean, default=True)
+    requires_second_approval: Mapped[bool] = mapped_column(Boolean, default=False)
     target_filters: Mapped[dict] = mapped_column(JSON, default=dict)
     sandbox_mode: Mapped[bool] = mapped_column(Boolean, default=True)
     learning_objective: Mapped[str] = mapped_column(String(255), default="Recognize social engineering patterns.")

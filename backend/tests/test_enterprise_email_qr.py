@@ -54,7 +54,7 @@ def _approved_campaign(
     )
     assert scenario_response.status_code == 201, scenario_response.text
     scenario_id = scenario_response.json()["id"]
-    reviewer = login(client, "reviewer@breachsim-lab.com", "Reviewer123!")  # two-person rule
+    reviewer = login(client, "reviewer@breachsim-lab.com", "Reviewer123!")
     assert client.post(f"/api/v1/scenarios/{scenario_id}/approve", headers=reviewer).status_code == 200
 
     response = client.post(
@@ -79,11 +79,7 @@ def _approved_campaign(
     assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=admin_headers).status_code == 200
     approved = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers)
     assert approved.status_code == 200, approved.text
-    if not sandbox_mode:
-        assert approved.json()["status"] == "pending_approval"
-        second = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer)
-        assert second.status_code == 200, second.text
-        assert second.json()["status"] == "approved"
+    assert approved.json()["status"] == "approved"
     return employee, campaign_id
 
 

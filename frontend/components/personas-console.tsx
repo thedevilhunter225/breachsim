@@ -133,7 +133,7 @@ export function PersonasConsole() {
       setShowForm(false);
       setNotice({
         tone: "ok",
-        text: "Persona registered. A second administrator must approve it before any simulation can use it.",
+        text: "Persona registered. An administrator must approve it before any simulation can use it.",
       });
       await load();
     } catch (error) {
@@ -257,7 +257,7 @@ export function PersonasConsole() {
             <h1 className="display-font mt-1.5 text-2xl font-bold text-ink">Impersonation personas</h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
               Voice and synthetic-media simulations imitate somebody. Every persona used in a simulation is
-              registered here, approved by a second administrator, and bound to a consent window that expires.
+              registered here, approved by an administrator, and bound to a consent window that expires.
               Nothing outside this registry can be impersonated.
             </p>
           </div>
@@ -513,7 +513,7 @@ export function PersonasConsole() {
             <p className="mt-3 text-[0.9rem] font-semibold text-ink">No personas registered</p>
             <p className="mx-auto mt-1.5 max-w-md text-[0.83rem] leading-relaxed text-muted">
               Voice and deepfake scenarios cannot be generated until at least one persona is registered and
-              approved by a second administrator.
+              approved by an administrator.
             </p>
           </div>
         ) : (
@@ -601,8 +601,6 @@ export function PersonasConsole() {
                       <div className="flex shrink-0 flex-wrap gap-2">
                         {persona.status === "expired" ? (
                           <span className="text-xs text-muted">Consent expired — register a new persona to renew it.</span>
-                        ) : persona.status !== "approved" && persona.status !== "revoked" && persona.created_by_user_id === session?.user.id ? (
-                          <span className="text-xs text-muted">Awaiting approval by a second administrator.</span>
                         ) : persona.status !== "approved" && persona.status !== "revoked" ? (
                           <button
                             type="button"

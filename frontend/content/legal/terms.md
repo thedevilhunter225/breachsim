@@ -39,7 +39,7 @@ These terms of service ("Terms") are an agreement between [Company legal name], 
 
 3.2 **Platform safeguards.** The Service enforces technical limits: live campaigns are sent only to participants whose email domain you have verified, from a verified sender domain, through a healthy mail connection you authorized, with links on the landing domain chosen for the campaign; and participants who are inactive, opted out, suppressed, excluded or over the frequency limit are left out. You must not try to circumvent these limits.
 
-3.3 **Safeguards you must keep enabled.** Unless we agree otherwise in writing, for every live campaign you must keep enabled: the setting that respects participant opt-outs; approval from two different administrators before delivery; and the working hours and frequency limit stated in the Authorization Form. A scenario's author may approve its content. Named (non-pseudonymous) reporting may be used only if the Authorization Form permits it.
+3.3 **Safeguards you must keep enabled.** Unless we agree otherwise in writing, for every live campaign you must keep enabled: the setting that respects participant opt-outs; administrator approval before delivery; and the working hours and frequency limit stated in the Authorization Form. A scenario's author may approve its content. Named (non-pseudonymous) reporting may be used only if the Authorization Form permits it.
 
 3.4 **Prohibited uses.** You must not use the Service to:
 
@@ -60,7 +60,7 @@ These terms of service ("Terms") are an agreement between [Company legal name], 
 
 4.2 **Domains and deliverability.** You must publish the DNS verification records we provide and keep SPF, DKIM and DMARC correctly configured. Acceptance by your mail provider is not proof of delivery, inbox placement is not guaranteed, and a message that has been accepted cannot be recalled.
 
-4.3 **Operator accounts.** You must keep operator accounts accurate, grant roles on a least-privilege basis, keep multi-factor authentication enabled, keep credentials and provisioning tokens confidential and remove access promptly when it is no longer needed. Two-person approval depends on having at least two active administrators.
+4.3 **Operator accounts.** You must keep operator accounts accurate, grant roles on a least-privilege basis, keep multi-factor authentication enabled, keep credentials and provisioning tokens confidential and remove access promptly when it is no longer needed.
 
 4.4 **Participant data.** You must have a lawful basis for the participant data you provide, keep it accurate and limited to what the programme needs, configure your retention period and reporting mode as stated in the Authorization Form, and act promptly on participants' opt-out and deletion requests.
 

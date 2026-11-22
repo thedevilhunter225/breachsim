@@ -18,7 +18,6 @@ class CampaignCreate(BaseModel):
     throttling_per_hour: int = 25
     target_employee_ids: list[uuid.UUID] = Field(default_factory=list)
     scenario_ids: list[uuid.UUID] = Field(default_factory=list)
-    requires_second_approval: bool = True
     sandbox_mode: bool = True
     learning_objective: str = "Recognize social engineering patterns."
     target_filters: dict[str, Any] = Field(default_factory=dict)
@@ -31,7 +30,6 @@ class CampaignUpdate(BaseModel):
     description: str | None = None
     schedule_at: datetime | None = None
     throttling_per_hour: int | None = None
-    requires_second_approval: bool | None = None
     sandbox_mode: bool | None = None
     learning_objective: str | None = None
     target_filters: dict[str, Any] | None = None
@@ -58,8 +56,8 @@ class CampaignRead(BaseModel):
     scenario_count: int = 0
     landing_domain_id: uuid.UUID | None = None
     email_connection_id: uuid.UUID | None = None
-    # Who has approved so far, so the UI can show "1 of 2 approvals" and not offer the
-    # first approver a second, refused approval.
+    # The administrator who approved the campaign. One approval is enough; the second
+    # approver field only carries values recorded before single-admin approval.
     approved_by_user_id: uuid.UUID | None = None
     second_approved_by_user_id: uuid.UUID | None = None
 

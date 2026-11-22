@@ -89,12 +89,12 @@ Seeded operator accounts (created on first boot; no MFA in this mode):
 | Role | Email | Password |
 |---|---|---|
 | Admin | `admin@breachsim-lab.com` | `Admin123!` |
-| Second admin (reviewer) | `reviewer@breachsim-lab.com` | `Reviewer123!` |
+| Admin (reviewer) | `reviewer@breachsim-lab.com` | `Reviewer123!` |
 | Campaign manager | `manager@breachsim-lab.com` | `Manager123!` |
 | Auditor | `auditor@breachsim-lab.com` | `Auditor123!` |
 
-> **Change these passwords immediately** — this instance is on the public internet. Two admin
-> accounts support independent persona approval and the two approvals required for live delivery.
+> **Change these passwords immediately** — this instance is on the public internet. One
+> administrator can approve and launch everything; the second admin account is optional.
 
 Fastest way to get working public links to test: with the stack up, run the end‑to‑end seed
 against the live API (no guardrail is bypassed):

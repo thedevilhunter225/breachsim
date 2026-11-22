@@ -251,7 +251,7 @@ export function PoliciesConsole() {
           <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-violet/25 bg-violet/6 p-3.5">
             <UserRoundCheck size={16} className="shrink-0 text-violet" />
             <p className="min-w-0 flex-1 text-[0.81rem] leading-relaxed text-muted">
-              Impersonation channels are enabled. They still require a persona that a second administrator has
+              Impersonation channels are enabled. They still require a persona that an administrator has
               approved and whose consent window is open.
             </p>
             <Link href="/personas" className="btn-secondary btn-sm shrink-0">
@@ -390,7 +390,7 @@ export function PoliciesConsole() {
             <h2 className="display-font text-lg font-bold text-ink">Launch controls</h2>
           </div>
           <p className="mt-1.5 text-[0.84rem] leading-relaxed text-muted">
-            Frequency, timing and the two-person rule.
+            Frequency, timing and campaign approval.
           </p>
 
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -449,9 +449,11 @@ export function PoliciesConsole() {
             <div className="flex items-start gap-2.5 rounded-xl border border-line bg-surface-muted p-3.5">
               <ShieldCheck size={16} className="mt-0.5 shrink-0 text-brand-500" />
               <span>
-                <span className="text-[0.85rem] font-semibold text-ink">Live campaign review</span>
+                <span className="text-[0.85rem] font-semibold text-ink">Campaign approval</span>
                 <span className="mt-0.5 block text-[0.78rem] leading-relaxed text-muted">
-                  Campaigns that send to real recipients require approval by two different administrators.
+                  One administrator approves each campaign before launch, so a company with a single
+                  administrator can run campaigns on its own. Editing a scenario or switching a campaign to live
+                  delivery clears the approval.
                 </span>
               </span>
             </div>
