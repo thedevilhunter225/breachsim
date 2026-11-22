@@ -70,7 +70,7 @@ cyclonedx-python-lib==11.12.0
     # via pip-audit
 defusedxml==0.7.1
     # via py-serializable
-dnspython==2.8.0
+dnspython==2.9.2
     # via
     #   breachsim-backend (pyproject.toml)
     #   email-validator
@@ -109,7 +109,7 @@ isodate==0.7.2
     #   azure-keyvault-secrets
     #   azure-servicebus
     #   azure-storage-blob
-joserfc==1.7.4
+joserfc==1.7.6
     # via breachsim-backend (pyproject.toml)
 license-expression==30.4.4
     # via cyclonedx-python-lib
@@ -156,7 +156,7 @@ psycopg-binary==3.3.4
     # via psycopg
 py-serializable==2.1.0
     # via cyclonedx-python-lib
-pyasn1==0.6.4
+pyasn1==0.6.5
     # via pyasn1-modules
 pyasn1-modules==0.4.2
     # via google-auth
