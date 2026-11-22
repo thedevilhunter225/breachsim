@@ -96,9 +96,8 @@ The drafts describe current behaviour and flag these points instead of promising
    (access-logged). The privacy notice and DPA disclose this; consider restricting it.
 6. **Safeguards are configurable.** An administrator can switch off "Respect employee opt-out"
    (`policies.opt_out_respected`); opted-out and deletion-requested participants are then not
-   suppressed. The scenario two-person rule follows `policies.second_approval_required`, and campaign
-   dual approval is a per-campaign flag. The terms and authorization form require them to stay on;
-   consider enforcing that for live campaigns.
+   suppressed. Scenario authors may approve their content. Two different administrators are
+   required to approve live campaign delivery; sandbox campaign approval is configurable.
 7. **Deletion requests are only flags.** The portal sets `redaction_requested`, writes an audit
    entry and stops future sends; no administrator is notified (although the portal says the
    organisation "has been notified") and nothing is deleted until an administrator deletes the

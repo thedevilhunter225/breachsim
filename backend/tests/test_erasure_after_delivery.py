@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from app.db.session import SessionLocal
 from app.models.entities import DeliveryAttempt, EmailConnection, LandingToken, QrAssetToken
 from app.models.enums import ConnectionStatus
+from tests.conftest import login
 from tests.test_enterprise_email_qr import _verify_domain
 
 
@@ -51,6 +52,10 @@ def _qr_run_for_new_employee(client, admin_headers, manager_headers, *, domain, 
     ).json()
     client.post(f"/api/v1/campaigns/{campaign['id']}/request-approval", headers=manager_headers)
     assert client.post(f"/api/v1/campaigns/{campaign['id']}/approve", headers=admin_headers).status_code == 200
+    reviewer = login(client, "reviewer@breachsim-lab.com", "Reviewer123!")
+    second = client.post(f"/api/v1/campaigns/{campaign['id']}/approve", headers=reviewer)
+    assert second.status_code == 200, second.text
+    assert second.json()["status"] == "approved"
     run = client.post(
         f"/api/v1/campaigns/{campaign['id']}/runs",
         headers={**admin_headers, "Idempotency-Key": f"erase-{uuid.uuid4()}"},

@@ -131,7 +131,7 @@ Each party's liability under this DPA is subject to the limitations in the Agree
 - Single sign-on through the Customer's Microsoft Entra ID or Google identity provider; single sign-on never creates an administrator account. Directory provisioning tokens are shown once and stored as hashes.
 - Revocable server-side sessions in Secure, HttpOnly, SameSite=Strict cookies, with cross-site request forgery protection, idle and absolute time-outs and rotation; a password reset revokes all of the operator's sessions.
 - Rate limits on sign-in and on public simulation endpoints, which fail closed in production if the rate-limit store is unavailable.
-- Approval safeguards on by default: scenarios need approval from an administrator other than their author, campaigns need two different approving administrators, and administrator roles cannot be reduced below two active administrators.
+- Approval safeguards: administrators may approve scenarios they authored; live campaigns need approval from two different administrators, and administrator roles cannot be reduced below two active administrators.
 
 ### Tenant isolation
 

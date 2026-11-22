@@ -446,21 +446,15 @@ export function PoliciesConsole() {
           </div>
 
           <div className="mt-4 space-y-2.5">
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-surface-muted p-3.5">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                disabled={!isAdmin}
-                checked={policy.second_approval_required}
-                onChange={(event) => setPolicy({ ...policy, second_approval_required: event.target.checked })}
-              />
+            <div className="flex items-start gap-2.5 rounded-xl border border-line bg-surface-muted p-3.5">
+              <ShieldCheck size={16} className="mt-0.5 shrink-0 text-brand-500" />
               <span>
-                <span className="text-[0.85rem] font-semibold text-ink">Require a second approval</span>
+                <span className="text-[0.85rem] font-semibold text-ink">Live campaign review</span>
                 <span className="mt-0.5 block text-[0.78rem] leading-relaxed text-muted">
-                  Two different administrators must approve before a campaign can launch.
+                  Campaigns that send to real recipients require approval by two different administrators.
                 </span>
               </span>
-            </label>
+            </div>
 
             <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-surface-muted p-3.5">
               <input

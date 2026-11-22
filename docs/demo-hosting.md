@@ -94,7 +94,7 @@ Seeded operator accounts (created on first boot; no MFA in this mode):
 | Auditor | `auditor@breachsim-lab.com` | `Auditor123!` |
 
 > **Change these passwords immediately** — this instance is on the public internet. Two admin
-> accounts exist because creation and approval require different people (two‑person rule).
+> accounts support independent persona approval and the two approvals required for live delivery.
 
 Fastest way to get working public links to test: with the stack up, run the end‑to‑end seed
 against the live API (no guardrail is bypassed):

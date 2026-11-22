@@ -39,7 +39,7 @@ These terms of service ("Terms") are an agreement between [Company legal name], 
 
 3.2 **Platform safeguards.** The Service enforces technical limits: live campaigns are sent only to participants whose email domain you have verified, from a verified sender domain, through a healthy mail connection you authorized, with links on the landing domain chosen for the campaign; and participants who are inactive, opted out, suppressed, excluded or over the frequency limit are left out. You must not try to circumvent these limits.
 
-3.3 **Safeguards you must keep enabled.** Unless we agree otherwise in writing, for every live campaign you must keep enabled: the setting that respects participant opt-outs; two-person approval of scenarios and campaigns; and the working hours and frequency limit stated in the Authorization Form. Named (non-pseudonymous) reporting may be used only if the Authorization Form permits it.
+3.3 **Safeguards you must keep enabled.** Unless we agree otherwise in writing, for every live campaign you must keep enabled: the setting that respects participant opt-outs; approval from two different administrators before delivery; and the working hours and frequency limit stated in the Authorization Form. A scenario's author may approve its content. Named (non-pseudonymous) reporting may be used only if the Authorization Form permits it.
 
 3.4 **Prohibited uses.** You must not use the Service to:
 

@@ -23,6 +23,7 @@ from app.models.enums import CampaignRunStatus, CampaignStatus, UserRole
 from app.schemas.campaigns import CampaignCreate, CampaignRead, CampaignUpdate, DeliveryAttemptRead
 from app.schemas.enterprise import CampaignRunCreate, CampaignRunRead
 from app.services.audit import audit_log
+from app.services.campaign_approvals import require_independent_live_approval
 from app.services.campaign_runs import (
     create_campaign_run,
     dispatch_outbox,
@@ -127,6 +128,8 @@ def create_campaign(
         email_connection_id=payload.email_connection_id,
         status=CampaignStatus.DRAFT,
     )
+    if not campaign.sandbox_mode:
+        campaign.requires_second_approval = True
     db.add(campaign)
     db.flush()
 
@@ -165,8 +168,18 @@ def update_campaign(
     campaign = db.query(Campaign).options(selectinload(Campaign.targets), selectinload(Campaign.scenario_links)).filter(Campaign.id == campaign_id, Campaign.organization_id == user.organization_id).first()
     if not campaign:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found")
+    becoming_live = campaign.sandbox_mode and payload.sandbox_mode is False
+    if becoming_live and campaign.status in {CampaignStatus.ACTIVE, CampaignStatus.COMPLETED}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An active campaign cannot change delivery mode")
     for key, value in payload.model_dump(exclude_none=True).items():
         setattr(campaign, key, value)
+    if not campaign.sandbox_mode:
+        campaign.requires_second_approval = True
+    if becoming_live:
+        campaign.approved_by_user_id = None
+        campaign.second_approved_by_user_id = None
+        if campaign.status in {CampaignStatus.APPROVED, CampaignStatus.SCHEDULED}:
+            campaign.status = CampaignStatus.PENDING_APPROVAL
     audit_log(db, organization_id=user.organization_id, user_id=user.id, action="campaign.update", resource_type="campaign", resource_id=str(campaign.id), details=payload.model_dump(exclude_none=True, mode="json"))
     db.commit()
     db.refresh(campaign)
@@ -180,6 +193,12 @@ def request_approval(campaign_id: uuid.UUID, db: Annotated[Session, Depends(get_
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found")
     if not campaign.targets or not campaign.scenario_links:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Campaign requires at least one target and one scenario")
+    if campaign.status in {CampaignStatus.ACTIVE, CampaignStatus.COMPLETED}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An active campaign cannot request approval again")
+    if not campaign.sandbox_mode:
+        campaign.requires_second_approval = True
+        if campaign.second_approved_by_user_id:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Campaign already has both approvals")
     campaign.status = CampaignStatus.PENDING_APPROVAL
     audit_log(db, organization_id=user.organization_id, user_id=user.id, action="campaign.request_approval", resource_type="campaign", resource_id=str(campaign.id))
     db.commit()
@@ -193,7 +212,7 @@ def approve_campaign(campaign_id: uuid.UUID, db: Annotated[Session, Depends(get_
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found")
     if any(link.scenario.status.value != "approved" for link in campaign.scenario_links if link.scenario):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="All linked scenarios must be approved")
-    if campaign.requires_second_approval:
+    if campaign.requires_second_approval or not campaign.sandbox_mode:
         if campaign.approved_by_user_id is None:
             campaign.approved_by_user_id = user.id
             audit_log(db, organization_id=user.organization_id, user_id=user.id, action="campaign.first_approval", resource_type="campaign", resource_id=str(campaign.id))
@@ -203,6 +222,8 @@ def approve_campaign(campaign_id: uuid.UUID, db: Annotated[Session, Depends(get_
         if campaign.approved_by_user_id == user.id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Second approval must be from a different admin")
         campaign.second_approved_by_user_id = user.id
+        if not campaign.sandbox_mode:
+            require_independent_live_approval(db, campaign)
     else:
         campaign.approved_by_user_id = user.id
     campaign.status = CampaignStatus.APPROVED

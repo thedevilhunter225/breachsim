@@ -82,7 +82,7 @@ provider layer.
 | 3.4 | Prohibited words and topics — hard block, not a warning | Working |
 | 3.5 | Approved training domains | Working |
 | 3.6 | Working-hours window and rolling 30-day per-employee frequency cap | Working |
-| 3.7 | Two-person rule on campaign approval | Working |
+| 3.7 | Two different administrator approvals required for live campaign delivery | Working |
 | 3.8 | Policy versioning with snapshots | Working |
 | 3.9 | Employee opt-out respected | Working |
 
@@ -107,7 +107,7 @@ provider layer.
 | # | Feature | Status |
 |---|---|---|
 | 4.1 | Campaign composer with multi-select targeting | Working |
-| 4.2 | Dual-approval workflow (request → approve → second approve) | Working |
+| 4.2 | Dual-approval workflow for live campaigns; configurable approval for sandbox campaigns | Working |
 | 4.3 | Sandbox preview — full pipeline with nothing sent | Working |
 | 4.4 | Channel-agnostic delivery dispatch | Working |
 | 4.5 | Per-channel admin previews (email, SMS, inline QR email, call, media) | Working |

@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models.entities import Employee, Organization, Scenario, ScenarioVersion
-from app.models.enums import ScenarioStatus
+from app.models.entities import Campaign, CampaignScenario, Employee, Organization, Scenario, ScenarioVersion
+from app.models.enums import CampaignStatus, ScenarioStatus
 from app.schemas.scenarios import ScenarioEditRequest, ScenarioGenerateRequest
 from app.services.audit import audit_log
 from app.services.llm import (
@@ -192,6 +192,26 @@ def create_scenario_version(db: Session, *, scenario: Scenario, edit: ScenarioEd
     scenario.title = edit.subject
     scenario.current_version_id = version.id
     scenario.status = ScenarioStatus.PENDING_APPROVAL
+    scenario.approved_by_user_id = None
+    scenario.approved_at = None
+    # Campaign approval covers the reviewed version. A content edit needs fresh
+    # campaign review before a subsequent live run can use the new version.
+    linked_campaigns = (
+        db.query(Campaign)
+        .join(CampaignScenario, CampaignScenario.campaign_id == Campaign.id)
+        .filter(
+            CampaignScenario.scenario_id == scenario.id,
+            Campaign.organization_id == actor.organization_id,
+            Campaign.status.in_(
+                (CampaignStatus.PENDING_APPROVAL, CampaignStatus.APPROVED, CampaignStatus.SCHEDULED)
+            ),
+        )
+        .all()
+    )
+    for campaign in linked_campaigns:
+        campaign.status = CampaignStatus.PENDING_APPROVAL
+        campaign.approved_by_user_id = None
+        campaign.second_approved_by_user_id = None
     audit_log(
         db,
         organization_id=actor.organization_id,
@@ -207,21 +227,6 @@ def create_scenario_version(db: Session, *, scenario: Scenario, edit: ScenarioEd
 
 
 def approve_scenario(db: Session, *, scenario: Scenario, actor) -> Scenario:
-    policy = get_or_create_policy(db, actor.organization_id)
-    if policy.second_approval_required:
-        # Two-person rule: whoever generated the scenario or wrote its current version
-        # cannot also approve it. Organizations with a single administrator can switch the
-        # rule off under Governance -> Controls.
-        latest = max(scenario.versions, key=lambda version: version.version_number) if scenario.versions else None
-        authors = {scenario.created_by_user_id, latest.created_by_user_id if latest else None}
-        if actor.id in authors:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    "Scenarios require review by a second administrator. "
-                    "The person who generated or last edited this scenario cannot approve it."
-                ),
-            )
     scenario.status = ScenarioStatus.APPROVED
     scenario.approved_by_user_id = actor.id
     scenario.approved_at = datetime.now(timezone.utc)

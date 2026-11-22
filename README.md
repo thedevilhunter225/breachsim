@@ -154,8 +154,8 @@ never creates them and rejects demo seeding.
 | Campaign manager | `manager@breachsim-lab.com` | `Manager123!` |
 | Auditor | `auditor@breachsim-lab.com` | `Auditor123!` |
 
-Two admin accounts exist because approval is a **two-person rule** — the admin who creates a
-scenario or registers a persona cannot be the one who approves it.
+The administrator who generates a scenario may approve it. Live campaign delivery requires
+approval from two different administrators, and persona approval remains independent.
 
 ---
 
@@ -183,8 +183,9 @@ for each channel so you can walk the flow on screen.
    Required for voice and deepfake only.
 4. **Directory** — import or review employees and their approved context.
 5. **Scenario Studio** — generate content for a channel; review the branching script; approve.
-6. **Campaigns** — select a healthy customer sender and verified landing domain, approve, then
-   launch a durable run with an idempotency key.
+6. **Campaigns** — select a healthy customer sender and verified landing domain, obtain
+   approval from two different administrators for live delivery, then launch a durable run
+   with an idempotency key.
 7. Open the employee entry point and interact.
 8. **Command Center / Risk Intelligence** — see behaviour, risk movement and the adaptive
    retest recommendation.
@@ -199,8 +200,8 @@ warned about.
 
 - **Policy engine** — allowed channels, themes, difficulty levels, prohibited words and
   topics, approved training domains, working hours, per-employee frequency cap.
-- **Two-person rule** — separate administrators for creation and approval, on both campaigns
-  and impersonation personas.
+- **Approval** — scenario authors may approve their content. Live campaigns require two
+  different administrator approvals; impersonation personas require an independent approver.
 - **Persona consent** — real-person impersonation requires a signed consent reference and a
   mandatory expiry. Lapsed consent auto-expires the persona and blocks every scenario using it.
 - **Verified scope** — production delivery accepts only provisioned employees whose domains

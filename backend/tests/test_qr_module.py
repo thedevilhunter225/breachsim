@@ -57,6 +57,10 @@ def _approved_qr_campaign(client, admin_headers, *, name: str, sandbox_mode: boo
     campaign_id = campaign_response.json()["id"]
     assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=admin_headers).status_code == 200
     assert client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers).status_code == 200
+    if not sandbox_mode:
+        second = client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=reviewer)
+        assert second.status_code == 200, second.text
+        assert second.json()["status"] == "approved"
     return employee, campaign_id
 
 

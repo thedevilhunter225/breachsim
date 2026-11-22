@@ -37,7 +37,7 @@ import {
   type Persona,
   type Scenario,
 } from "@/lib/client-api";
-import { canManageContent, isAdministrator } from "@/lib/roles";
+import { canManageContent } from "@/lib/roles";
 
 /* ------------------------------------------------------------------ config */
 
@@ -130,13 +130,14 @@ function readError(error: unknown): string {
 export function ScenarioLabConsole() {
   const { session } = useSession();
   const canManage = canManageContent(session);
-  const canApprove = isAdministrator(session);
+  const canApprove = canManage;
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [form, setForm] = useState(defaultForm);
   const [themes, setThemes] = useState<string[]>(THEMES);
   const [notice, setNotice] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<{ scenarioId: string; tone: "ok" | "error"; text: string } | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [editingScenarioId, setEditingScenarioId] = useState<string | null>(null);
@@ -215,7 +216,7 @@ export function ScenarioLabConsole() {
       if (needsPersona && form.persona_id) payload.persona_id = form.persona_id;
 
       await generateScenario(session.access_token, payload);
-      setNotice({ tone: "ok", text: "Scenario generated. Review the content, then approve it for campaign use." });
+      setNotice({ tone: "ok", text: "Scenario generated. Review it in the content library, then approve it for campaign use." });
       await loadData();
     } catch (error) {
       setNotice({ tone: "error", text: readError(error) });
@@ -226,17 +227,19 @@ export function ScenarioLabConsole() {
 
   async function handleApprove(scenarioId: string) {
     if (!session) return;
+    setApprovalNotice(null);
     try {
       await approveScenario(session.access_token, scenarioId);
-      setNotice({ tone: "ok", text: "Scenario approved." });
+      setApprovalNotice({ scenarioId, tone: "ok", text: "Scenario approved for campaign use." });
       await loadData();
     } catch (error) {
-      setNotice({ tone: "error", text: readError(error) });
+      setApprovalNotice({ scenarioId, tone: "error", text: readError(error) });
     }
   }
 
   function startEditing(scenario: Scenario) {
     if (!scenario.latest_version) return;
+    setApprovalNotice(null);
     setEditingScenarioId(scenario.id);
     setEditForm({
       subject: scenario.latest_version.subject,
@@ -249,10 +252,11 @@ export function ScenarioLabConsole() {
 
   async function saveEdit(scenarioId: string) {
     if (!session) return;
+    setApprovalNotice(null);
     try {
       await editScenario(session.access_token, scenarioId, editForm);
       setEditingScenarioId(null);
-      setNotice({ tone: "ok", text: "New version saved. Re-approve it before sending." });
+      setNotice({ tone: "ok", text: "New version saved. Review and approve this version for campaign use." });
       await loadData();
     } catch (error) {
       setNotice({ tone: "error", text: readError(error) });
@@ -530,6 +534,7 @@ export function ScenarioLabConsole() {
                 deleting={deletingId === scenario.id}
                 canEdit={canManage}
                 canApprove={canApprove}
+                approvalNotice={approvalNotice?.scenarioId === scenario.id ? approvalNotice : null}
               />
             ))
           )}
@@ -554,6 +559,7 @@ function ScenarioCard({
   deleting,
   canEdit,
   canApprove,
+  approvalNotice,
 }: {
   scenario: Scenario;
   editing: boolean;
@@ -567,6 +573,7 @@ function ScenarioCard({
   deleting: boolean;
   canEdit: boolean;
   canApprove: boolean;
+  approvalNotice: { tone: "ok" | "error"; text: string } | null;
 }) {
   const version = scenario.latest_version;
   const meta = channelMeta(scenario.channel);
@@ -652,6 +659,18 @@ function ScenarioCard({
               </p>
             </details>
           </>
+        ) : null}
+
+        {approvalNotice ? (
+          <p
+            role={approvalNotice.tone === "error" ? "alert" : "status"}
+            className={clsx(
+              "rounded-lg border px-3 py-2.5 text-[0.79rem] leading-relaxed",
+              approvalNotice.tone === "ok" ? "border-signal/25 bg-signal/8 text-signal" : "border-breach/25 bg-breach/8 text-breach",
+            )}
+          >
+            {approvalNotice.text}
+          </p>
         ) : null}
 
         {editing ? (

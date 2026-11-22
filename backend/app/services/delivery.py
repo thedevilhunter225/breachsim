@@ -37,6 +37,7 @@ from app.core.config import is_production_environment, settings
 from app.models.entities import Campaign, DeliveryAttempt, Employee, LandingToken, Organization, Scenario
 from app.models.enums import CampaignStatus, Channel, ConsentStatus, DeliveryStatus, EventType
 from app.services.audit import audit_log
+from app.services.campaign_approvals import require_independent_live_approval
 from app.services.email_integration import send_lab_email
 from app.services.email_rendering import display_cta_text
 from app.services.events import create_event
@@ -438,6 +439,8 @@ def deliver_campaign(db: Session, *, campaign_id, actor) -> list[DeliveryAttempt
     # not opted into outbound sending on this channel, so the campaign runs as a clearly
     # labelled sandbox preview instead of reporting a delivery error.
     outbound_available = _outbound_available(campaign.channel, organization)
+    if outbound_available:
+        require_independent_live_approval(db, campaign)
     if not outbound_available:
         adapter = _activate_in_platform_attempt
 

@@ -102,7 +102,7 @@ The current subprocessors are listed on the [subprocessors page](/legal/subproce
 - Additional field-level encryption for participant names, email addresses, phone numbers, approved context notes and profiles, recipient addresses on delivery records, multi-factor secrets and integration credentials.
 - Keyed one-way hashes instead of plain email addresses for suppression lists and pre-campaign exclusions.
 - Separate roles for administrators, campaign managers, auditors and risk identity viewers; multi-factor authentication required for administrator accounts in production; revocable sessions with idle and maximum time-outs.
-- Approval safeguards that are on by default: a scenario cannot be approved by the administrator who generated or last edited it, and a campaign needs approval from two different administrators.
+- Approval safeguards: administrators may approve scenarios they generated or last edited; live campaigns need approval from two different administrators.
 - Unique simulation links that expire and only work on the landing domain chosen for the campaign.
 - An append-only audit log in which each entry is cryptographically chained to the previous one, so alterations can be detected.
 - Every record is scoped to a single customer organisation.

@@ -2,10 +2,10 @@
 
 Before approval, confirm an approved scenario/template, active recipient/sender/landing
 domains, a healthy provider, current authorization, opt-outs/exclusions, working hours,
-and the rolling 30-day per-employee frequency cap before publishing delivery work.
+the scheduled start and hourly limit, and the rolling 30-day per-employee frequency cap
+before publishing delivery work. Two different administrators must approve live delivery.
 Customer administrators manage pre-campaign exclusions in **Launch setup**; only a keyed
 email digest is persisted, and removing an exclusion deactivates it without destroying audit history.
-schedule and hourly limit. The creator and approver must be separate where policy requires.
 
 Launch with a newly generated `Idempotency-Key`. Watch queued, processing, accepted, bounced,
 suppressed, failed, cancelled and unknown separately. Provider acceptance is not delivery.

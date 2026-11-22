@@ -90,7 +90,7 @@ def edit_scenario(
 
 
 @router.post("/scenarios/{scenario_id}/approve", response_model=ScenarioRead)
-def approve(scenario_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], user=Depends(require_roles(UserRole.ADMIN))):
+def approve(scenario_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], user=Depends(require_roles(UserRole.ADMIN, UserRole.CAMPAIGN_MANAGER))):
     scenario = db.query(Scenario).options(joinedload(Scenario.versions)).filter(Scenario.id == scenario_id, Scenario.organization_id == user.organization_id).first()
     if not scenario:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scenario not found")

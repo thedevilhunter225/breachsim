@@ -3,7 +3,7 @@ from __future__ import annotations
 from app.services.llm import LLMProviderError
 
 
-def test_generate_and_approve_scenario(client, admin_headers, reviewer_headers):
+def test_generate_and_approve_scenario(client, admin_headers):
     employee_id = client.get("/api/v1/employees", headers=admin_headers).json()[0]["id"]
     generate_response = client.post(
         "/api/v1/scenarios/generate",
@@ -18,12 +18,31 @@ def test_generate_and_approve_scenario(client, admin_headers, reviewer_headers):
     assert generate_response.status_code == 201, generate_response.text
     scenario_id = generate_response.json()["id"]
 
-    self_approval = client.post(f"/api/v1/scenarios/{scenario_id}/approve", headers=admin_headers)
-    assert self_approval.status_code == 403, "the generating admin must not approve their own scenario"
-
-    approve_response = client.post(f"/api/v1/scenarios/{scenario_id}/approve", headers=reviewer_headers)
+    approve_response = client.post(f"/api/v1/scenarios/{scenario_id}/approve", headers=admin_headers)
     assert approve_response.status_code == 200
     assert approve_response.json()["status"] == "approved"
+
+
+def test_campaign_manager_can_approve_own_scenario(client, manager_headers):
+    employee_id = client.get("/api/v1/employees", headers=manager_headers).json()[0]["id"]
+    generated = client.post(
+        "/api/v1/scenarios/generate",
+        headers=manager_headers,
+        json={
+            "employee_id": employee_id,
+            "channel": "email",
+            "theme": "invoice/payment approval",
+            "difficulty_level": "medium",
+        },
+    )
+    assert generated.status_code == 201, generated.text
+
+    approved = client.post(
+        f"/api/v1/scenarios/{generated.json()['id']}/approve",
+        headers=manager_headers,
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
 
 
 def test_edit_scenario_creates_new_version(client, admin_headers):
