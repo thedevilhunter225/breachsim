@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import Response
 
 from app.core.config import settings
@@ -12,7 +14,7 @@ def set_session_cookies(response: Response, session: SessionMaterial) -> None:
         "samesite": "strict",
         "domain": settings.session_cookie_domain,
         "path": "/",
-        "max_age": settings.session_absolute_hours * 3600,
+        "max_age": max(0, int((session.expires_at - datetime.now(timezone.utc)).total_seconds())),
     }
     response.set_cookie(
         settings.session_cookie_name,

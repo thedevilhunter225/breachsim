@@ -36,6 +36,7 @@ class ScenarioVersionRead(BaseModel):
     version_number: int
     subject: str
     body_copy: str
+    preview_body_copy: str | None = None
     cta_text: str
     landing_page_copy: str
     rationale_metadata: dict[str, Any]

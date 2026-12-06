@@ -4,10 +4,11 @@ import base64
 import hashlib
 import ipaddress
 from functools import lru_cache
+from typing import Annotated
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
-from pydantic import Field, SecretStr
+from pydantic import BeforeValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,6 +37,11 @@ class Settings(BaseSettings):
     #: summaries at rest. Deliberately has no shipped default — see ``crypto.get_fernet``.
     encryption_key: str | None = None
     frontend_base_url: str = "http://localhost:3000"
+    account_email_smtp_host: str = ""
+    account_email_smtp_port: int = Field(default=465, ge=1, le=65535)
+    account_email_smtp_username: str = ""
+    account_email_smtp_password: SecretStr | None = None
+    account_email_from: str = ""
     public_url_scheme: str = "http"
     platform_training_domain: str = "localhost:3000"
     front_door_id: str | None = None
@@ -69,7 +75,9 @@ class Settings(BaseSettings):
     require_privileged_mfa: bool = False
     demo_org_name: str = "Northwind Financial Labs"
     demo_org_slug: str = "northwind-financial-labs"
+    bootstrap_demo_workspace: bool = True
     seed_demo_content: bool = False
+    manage_demo_directory_on_startup: bool = True
     bootstrap_org_name: str = "BreachSim Organization"
     bootstrap_org_slug: str = "breachsim"
     bootstrap_org_timezone: str = "UTC"
@@ -82,6 +90,19 @@ class Settings(BaseSettings):
     bootstrap_reviewer_password: str | None = None
     bootstrap_reviewer_mfa_secret: str | None = None
     lab_email_provider_enabled: bool = False
+    # Comma-separated exact addresses the legacy lab SMTP adapter may reach.
+    # An empty list keeps outbound lab email disabled even when a tenant enables it.
+    lab_email_fixed_recipients: str = ""
+    # Email and QR exercises in this workspace measure interactions without assigning lessons.
+    email_qr_assessment_workspace: str = ""
+    lab_campaign_test_organization_slug: str = ""
+    lab_campaign_test_sender: str = ""
+    lab_campaign_test_ai_required: bool = False
+    # Accept and discard the obsolete entry in existing .env files.
+    retired_opencode_key: Annotated[None, BeforeValidator(lambda _: None)] = Field(
+        default=None, validation_alias="OPENCODE_GO_API_KEY", exclude=True, repr=False
+    )
+    ou_api_key: SecretStr | None = None
     lab_sms_provider_enabled: bool = False
     email_delivery_backend: str = "database"  # database | rq | service_bus
     service_bus_fully_qualified_namespace: str | None = None
@@ -92,6 +113,7 @@ class Settings(BaseSettings):
     microsoft_graph_redirect_uri: str | None = None
     sso_callback_url: str = "http://localhost:8000/api/v1/auth/sso/callback"
     google_service_account_secret_ref: str | None = None
+    business_smtp_allowed_hosts: str = "smtp.hostinger.com"
     email_provider_timeout_seconds: float = 20.0
     email_provider_max_retries: int = 4
     # External narrative generation. The rule-based provider remains available as a

@@ -1,6 +1,66 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, formatErrorDetail, isMfaSetupRequired } from "./client-api";
+import {
+  AUTH_EXPIRED_EVENT,
+  ApiError,
+  acceptInvitationRequest,
+  createCampaign,
+  formatErrorDetail,
+  getSessionRequest,
+  isMfaSetupRequired,
+  recordSessionActivityRequest,
+  refreshSessionRequest,
+} from "./client-api";
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("submits administrator activation to the platform invitation endpoint", async () => {
+  const fetcher = vi.fn(async () => new Response('{"status":"accepted"}', { status: 201 }));
+  vi.stubGlobal("fetch", fetcher);
+  const payload = { token: "fake-invitation-token", full_name: "Test Administrator", password: "TestPassword123!" };
+
+  await expect(acceptInvitationRequest(payload)).resolves.toMatchObject({ status: "accepted" });
+  expect(fetcher).toHaveBeenCalledWith(expect.stringMatching(/\/platform\/invitations\/accept$/), expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify(payload),
+  }));
+});
+
+describe("browser session requests", () => {
+  it("handles a quiet session check without recursively dispatching an expired event", async () => {
+    const win = new EventTarget();
+    const expired = vi.fn();
+    win.addEventListener(AUTH_EXPIRED_EVENT, expired);
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", { cookie: "breachsim_csrf=test-value" });
+    const fetcher = vi.fn(async () => new Response('{"detail":"invalid"}', { status: 401 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(getSessionRequest(false)).rejects.toMatchObject({ status: 401 });
+    await expect(refreshSessionRequest()).rejects.toMatchObject({ status: 401 });
+    await expect(recordSessionActivityRequest()).rejects.toMatchObject({ status: 401 });
+    expect(expired).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledWith(expect.stringMatching(/\/auth\/activity$/), expect.objectContaining({
+      method: "POST",
+      credentials: "include",
+      headers: new Headers({ "Content-Type": "application/json", "X-CSRF-Token": "test-value" }),
+    }));
+  });
+
+  it("notifies the session provider without repeating a rejected campaign write", async () => {
+    const win = new EventTarget();
+    const expired = vi.fn();
+    win.addEventListener(AUTH_EXPIRED_EVENT, expired);
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", { cookie: "" });
+    const fetcher = vi.fn(async () => new Response('{"detail":"invalid"}', { status: 401 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(createCampaign("", { name: "Test" })).rejects.toMatchObject({ status: 401 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(expired).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("formatErrorDetail", () => {
   it("returns plain string details without JSON quotes", () => {

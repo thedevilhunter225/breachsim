@@ -6,7 +6,8 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from app.services import email_integration, sms_integration
+from app.models.enums import Channel
+from app.services import delivery, email_integration, sms_integration
 
 
 def test_update_email_integration(client, admin_headers):
@@ -34,6 +35,8 @@ def test_update_email_integration(client, admin_headers):
 
 def test_lab_email_builds_inline_related_image(monkeypatch):
     captured = {}
+    monkeypatch.setattr(email_integration.settings, "lab_email_provider_enabled", True)
+    monkeypatch.setattr(email_integration.settings, "lab_email_fixed_recipients", "recipient@example.com")
 
     class FakeSmtp:
         def __init__(self, host, port, timeout):
@@ -45,8 +48,8 @@ def test_lab_email_builds_inline_related_image(monkeypatch):
         def __exit__(self, exc_type, exc, traceback):
             return False
 
-        def starttls(self):
-            captured["tls"] = True
+        def starttls(self, *, context):
+            captured["tls"] = context.verify_mode
 
         def login(self, username, password):
             captured["login"] = (username, password)
@@ -82,7 +85,67 @@ def test_lab_email_builds_inline_related_image(monkeypatch):
     assert inline_part["Content-ID"] == "<security-qr@example.test>"
     assert inline_part.get_content_disposition() == "inline"
     assert inline_part.get_filename() is None
-    assert captured["tls"] is True
+    assert captured["tls"] == email_integration.ssl.CERT_REQUIRED
+
+
+@pytest.mark.parametrize(
+    ("server_enabled", "server_recipients", "recipient"),
+    [
+        (False, "recipient@example.com", "recipient@example.com"),
+        (True, "", "recipient@example.com"),
+        (True, "recipient@example.com", "other@example.com"),
+    ],
+)
+def test_lab_email_refuses_send_outside_server_fence(
+    monkeypatch, server_enabled, server_recipients, recipient
+):
+    monkeypatch.setattr(email_integration.settings, "lab_email_provider_enabled", server_enabled)
+    monkeypatch.setattr(email_integration.settings, "lab_email_fixed_recipients", server_recipients)
+
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("SMTP must not be contacted for a blocked recipient")
+
+    monkeypatch.setattr(email_integration.smtplib, "SMTP", unexpected_connection)
+    org = SimpleNamespace(
+        email_provider_enabled=True,
+        email_provider_mode="lab",
+        smtp_host="smtp.example.com",
+        smtp_port=587,
+        smtp_username="sender@example.com",
+        smtp_password="synthetic-secret",
+        smtp_from_email="sender@example.com",
+        smtp_sender_name="BreachSim Lab",
+        smtp_recipient_allowlist=["recipient@example.com", "other@example.com"],
+    )
+
+    with pytest.raises(HTTPException):
+        email_integration.send_lab_email(
+            org=org,
+            recipient=recipient,
+            subject="Allowed-recipient test",
+            body_text="Test",
+            cta_url="https://training.example/test",
+        )
+
+
+@pytest.mark.parametrize("channel", [Channel.EMAIL, Channel.QR])
+def test_lab_email_and_qr_outbound_require_server_and_tenant_allowlists(monkeypatch, channel):
+    monkeypatch.setattr(email_integration.settings, "environment", "development")
+    monkeypatch.setattr(email_integration.settings, "lab_email_provider_enabled", True)
+    org = SimpleNamespace(
+        email_provider_enabled=True,
+        email_provider_mode="lab",
+        smtp_recipient_allowlist=["recipient@example.com"],
+    )
+
+    monkeypatch.setattr(email_integration.settings, "lab_email_fixed_recipients", "")
+    assert delivery._outbound_available(channel, org) is False
+    monkeypatch.setattr(email_integration.settings, "lab_email_fixed_recipients", "other@example.com")
+    assert delivery._outbound_available(channel, org) is False
+    monkeypatch.setattr(email_integration.settings, "lab_email_fixed_recipients", "recipient@example.com")
+    assert delivery._outbound_available(channel, org) is True
+    monkeypatch.setattr(email_integration.settings, "lab_email_provider_enabled", False)
+    assert delivery._outbound_available(channel, org) is False
 
 
 def test_twilio_lab_adapter_sends_only_to_an_allowlisted_number(monkeypatch):

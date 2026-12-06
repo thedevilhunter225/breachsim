@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import base64
 import uuid
+from io import BytesIO
+from unittest.mock import Mock
 
+import pytest
+import zxingcpp
+from PIL import Image
+from pydantic import SecretStr
+
+from app.core.config import settings
 from app.core.security import hash_password
 from app.db.session import SessionLocal
-from app.models.entities import Organization, Role, User, UserRoleLink
+from app.models.entities import Organization, OrganizationInvitation, Role, User, UserRoleLink
 from app.models.enums import UserRole
+from app.services import account_email
 from tests.conftest import login
 
 STRONG_PASSWORD = "Provision-Test-Passw0rd!"
@@ -34,17 +44,26 @@ def _platform_operator(client) -> dict[str, str]:
     return login(client, email, STRONG_PASSWORD)
 
 
-def _provision(client, operator_headers, slug: str, admin_email: str):
+def _provision(client, operator_headers, slug: str, admin_email: str, **options):
     return client.post(
         "/api/v1/platform/organizations",
         headers=operator_headers,
-        json={"name": "Contoso Bank", "slug": slug, "timezone": "Asia/Karachi", "admin_email": admin_email, "admin_name": "Contoso Admin"},
+        json={
+            "name": "Contoso Bank",
+            "slug": slug,
+            "timezone": "Asia/Karachi",
+            "admin_email": admin_email,
+            "admin_name": "Contoso Admin",
+            **options,
+        },
     )
 
 
 def test_only_platform_operators_can_provision_tenants(client, admin_headers):
     assert client.get("/api/v1/platform/organizations", headers=admin_headers).status_code == 403
-    assert _provision(client, admin_headers, f"blocked-{uuid.uuid4().hex[:8]}", "x@contoso.example").status_code == 403
+    assert _provision(
+        client, admin_headers, f"blocked-{uuid.uuid4().hex[:8]}", "x@contoso.example", send_invite_email=True
+    ).status_code == 403
 
 
 def test_tenant_onboarding_from_provisioning_to_first_admin_sign_in(client):
@@ -56,6 +75,7 @@ def test_tenant_onboarding_from_provisioning_to_first_admin_sign_in(client):
     assert created.status_code == 201, created.text
     tenant = created.json()
     assert tenant["invite_url"].startswith("http")
+    assert tenant["invite_email_status"] == "not_requested"
     assert tenant["onboarding"]["branding"] is True
     assert tenant["onboarding"]["email_connection"] is False
 
@@ -71,7 +91,13 @@ def test_tenant_onboarding_from_provisioning_to_first_admin_sign_in(client):
         json={"token": token, "full_name": "Contoso Admin", "password": STRONG_PASSWORD},
     )
     assert accepted.status_code == 201, accepted.text
-    recovery_code = accepted.json()["mfa_recovery_codes"][0]
+    enrollment = accepted.json()
+    prefix, png = enrollment["mfa_qr_image_data_url"].split(",", 1)
+    assert prefix == "data:image/png;base64"
+    with Image.open(BytesIO(base64.b64decode(png))) as image:
+        qr_code = zxingcpp.read_barcode(image.convert("RGB"))
+    assert qr_code is not None and qr_code.text == enrollment["mfa_provisioning_uri"]
+    recovery_code = enrollment["mfa_recovery_codes"][0]
     reused = client.post(
         "/api/v1/platform/invitations/accept",
         json={"token": token, "full_name": "Contoso Admin", "password": STRONG_PASSWORD},
@@ -103,6 +129,45 @@ def test_tenant_onboarding_from_provisioning_to_first_admin_sign_in(client):
         f"/api/v1/platform/organizations/{tenant['id']}/domains/{uuid.uuid4()}/activate-edge", headers=operator
     )
     assert missing_domain.status_code == 404
+
+
+@pytest.mark.parametrize("expected_status", ["sent", "failed", "unavailable"])
+def test_optional_invitation_email_preserves_created_invite(client, monkeypatch, expected_status):
+    operator = _platform_operator(client)
+    suffix = uuid.uuid4().hex[:8]
+    slug = f"account-email-{suffix}"
+    admin_email = f"admin-{suffix}@contoso.example"
+    monkeypatch.setattr(settings, "frontend_base_url", "https://accounts.breachsim.tech")
+    monkeypatch.setattr(settings, "account_email_smtp_host", "smtp.example.net")
+    monkeypatch.setattr(settings, "account_email_from", "hello@example.net")
+    monkeypatch.setattr(settings, "account_email_smtp_username", "hello@example.net")
+    password = None if expected_status == "unavailable" else SecretStr("fake-password")
+    monkeypatch.setattr(settings, "account_email_smtp_password", password)
+
+    def send(message, *, from_addr, to_addrs):
+        with SessionLocal() as session:
+            saved = session.query(OrganizationInvitation).join(Organization).filter(Organization.slug == slug).one()
+            assert saved.email_ciphertext == admin_email
+        assert from_addr == "hello@example.net"
+        assert to_addrs == [admin_email]
+        if expected_status == "failed":
+            raise TimeoutError("fake SMTP timeout")
+
+    smtp = Mock()
+    smtp.return_value.send_message.side_effect = send
+    monkeypatch.setattr(account_email.smtplib, "SMTP_SSL", smtp)
+    response = _provision(client, operator, slug, admin_email, send_invite_email=True)
+
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["invite_email_status"] == expected_status
+    assert created["invite_url"].endswith(created["invite_token"])
+    if expected_status == "unavailable":
+        smtp.assert_not_called()
+    else:
+        smtp.return_value.send_message.assert_called_once()
+        message = smtp.return_value.send_message.call_args.args[0]
+        assert created["invite_url"] in message.get_content()
 
 
 def test_invalid_invitation_tokens_are_refused(client):

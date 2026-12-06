@@ -76,11 +76,11 @@ provider layer.
 
 | # | Feature | Status |
 |---|---|---|
-| 3.1 | Policy engine enforced **server-side before generation** | Working |
+| 3.1 | Policy engine settings for channels, themes, words and domains (advisory) | Working |
 | 3.2 | Per-channel permission toggles (new capabilities ship disabled) | Working |
 | 3.3 | Allowed-theme catalogue with custom themes | Working |
-| 3.4 | Prohibited words and topics — hard block, not a warning | Working |
-| 3.5 | Approved training domains | Working |
+| 3.4 | Prohibited words and topics - advisory reference, not a hard block | Working |
+| 3.5 | Approved training domains (advisory) | Working |
 | 3.6 | Working-hours window and rolling 30-day per-employee frequency cap | Working |
 | 3.7 | Single-administrator approval required before campaign delivery | Working |
 | 3.8 | Policy versioning with snapshots | Working |

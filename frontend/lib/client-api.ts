@@ -18,6 +18,7 @@ export interface SessionData {
   access_token: "";
   token_type: string;
   user: SessionUser;
+  access_token_expires_in_seconds?: number | null;
 }
 
 export interface OperatorAccount {
@@ -129,7 +130,6 @@ export interface Policy {
   maximum_frequency_per_employee: number;
   working_hours_start: number;
   working_hours_end: number;
-  second_approval_required: boolean;
   opt_out_respected: boolean;
   prohibited_topics: string[];
 }
@@ -173,6 +173,7 @@ export interface ScenarioVersion {
   version_number: number;
   subject: string;
   body_copy: string;
+  preview_body_copy?: string | null;
   cta_text: string;
   landing_page_copy: string;
   rationale_metadata: Record<string, unknown>;
@@ -363,14 +364,22 @@ export interface OrganizationBranding {
   approved_template_ids: string[];
 }
 
+export const emailProviderNames = {
+  microsoft_graph: "Microsoft 365",
+  google_workspace: "Google Workspace",
+  business_smtp: "Business SMTP",
+} as const;
+
 export interface EnterpriseEmailConnection {
   id: string;
-  provider: "microsoft_graph" | "google_workspace";
+  provider: keyof typeof emailProviderNames;
   display_name: string;
   customer_tenant_id?: string | null;
   sender_email: string;
   sender_name: string;
   delegated_subject?: string | null;
+  smtp_host?: string | null;
+  smtp_credential_ref?: string | null;
   reconciliation_secret_ref?: string | null;
   scopes: string[];
   status: "pending" | "healthy" | "degraded" | "revoked";
@@ -403,7 +412,7 @@ export interface DeliverySuppression {
   id: string;
   reference: string;
   reason: "administrative" | "opt_out" | "hard_bounce" | "inactive" | "invalid_domain";
-  provider?: "microsoft_graph" | "google_workspace" | null;
+  provider?: EnterpriseEmailConnection["provider"] | null;
   active: boolean;
   created_at: string;
   updated_at: string;
@@ -460,6 +469,7 @@ export interface PlatformOrganization {
   invite_token?: string | null;
   invite_url?: string | null;
   invite_expires_at?: string | null;
+  invite_email_status?: "not_requested" | "sent" | "unavailable" | "failed";
 }
 
 export interface InvitationAcceptance {
@@ -467,6 +477,7 @@ export interface InvitationAcceptance {
   user_id: string;
   login_url: string;
   mfa_provisioning_uri: string;
+  mfa_qr_image_data_url?: string;
   mfa_recovery_codes: string[];
 }
 
@@ -628,7 +639,7 @@ export function isMfaSetupRequired(error: unknown): boolean {
   return Boolean(detail && typeof detail === "object" && (detail as { code?: unknown }).code === "mfa_setup_required");
 }
 
-async function parseResponse<T>(response: Response): Promise<T> {
+async function parseResponse<T>(response: Response, reportExpiredSession = true): Promise<T> {
   const text = await response.text();
   let payload: any = null;
   if (text) {
@@ -639,7 +650,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
     }
   }
   if (!response.ok) {
-    if (response.status === 401 && typeof window !== "undefined") {
+    if (reportExpiredSession && response.status === 401 && typeof window !== "undefined") {
       window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
     }
     throw new ApiError(payload?.detail ? formatErrorDetail(payload.detail) : response.statusText, response.status, payload);
@@ -693,7 +704,7 @@ function csrfToken(): string | null {
   return item ? decodeURIComponent(item.slice(name.length)) : null;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, reportExpiredSession = true): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   const headers = new Headers(init?.headers);
 
@@ -714,7 +725,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     cache: "no-store",
     signal: init?.signal ?? AbortSignal.timeout(20_000),
   });
-  return parseResponse<T>(response);
+  return parseResponse<T>(response, reportExpiredSession);
 }
 
 type SessionResponse = Omit<SessionData, "access_token"> & { access_token?: string | null };
@@ -746,23 +757,27 @@ export function beginMfaSetupRequest(email: string, password: string) {
 }
 
 export function acceptInvitationRequest(payload: { token: string; full_name: string; password: string }) {
-  return request<InvitationAcceptance>("/invitations/accept", {
+  return request<InvitationAcceptance>("/platform/invitations/accept", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
 }
 
-export async function getSessionRequest() {
-  return browserSession(await request<SessionResponse>("/auth/me"));
+export async function getSessionRequest(reportExpiredSession = true) {
+  return browserSession(await request<SessionResponse>("/auth/me", undefined, reportExpiredSession));
 }
 
 export async function refreshSessionRequest() {
   const payload = await request<SessionResponse>("/auth/refresh", {
     method: "POST",
     headers: authHeaders(""),
-  });
+  }, false);
   return browserSession(payload);
+}
+
+export async function recordSessionActivityRequest(): Promise<void> {
+  await request("/auth/activity", { method: "POST", headers: authHeaders("") }, false);
 }
 
 export function logoutRequest(token: string) {
@@ -865,6 +880,14 @@ export function getEnterpriseEmailConnections(token: string) {
   return request<EnterpriseEmailConnection[]>("/email-connections", { headers: authHeaders(token) });
 }
 
+export interface EmailConnectionSetupOptions {
+  business_smtp_credential_mode: "key_vault" | "encrypted_password";
+}
+
+export function getEmailConnectionSetupOptions(token: string) {
+  return request<EmailConnectionSetupOptions>("/email-connections/setup-options", { headers: authHeaders(token) });
+}
+
 export function createEnterpriseEmailConnection(token: string, payload: Record<string, unknown>) {
   return request<EnterpriseEmailConnection>("/email-connections", {
     method: "POST",
@@ -882,6 +905,13 @@ export function checkEnterpriseEmailConnection(token: string, connectionId: stri
 
 export function testEnterpriseEmailConnection(token: string, connectionId: string) {
   return request<EmailConnectionTest>(`/email-connections/${connectionId}/test`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+}
+
+export function revokeEnterpriseEmailConnection(token: string, connectionId: string) {
+  return request<EnterpriseEmailConnection>(`/email-connections/${connectionId}/revoke`, {
     method: "POST",
     headers: authHeaders(token),
   });
@@ -1039,6 +1069,7 @@ export function generateScenario(token: string, payload: Record<string, unknown>
   return request<Scenario>("/scenarios/generate", {
     method: "POST",
     headers: authHeaders(token),
+    signal: AbortSignal.timeout(120_000),
     body: JSON.stringify(payload),
   });
 }
@@ -1138,6 +1169,58 @@ export function launchCampaignSandbox(token: string, campaignId: string) {
   return request<DeliveryAttempt[]>(`/campaigns/${campaignId}/launch-sandbox`, {
     method: "POST",
     headers: authHeaders(token),
+  });
+}
+
+export interface CampaignEmailTestPreview {
+  sender_name: string;
+  sender_email: string;
+  recipient: string;
+  subject: string;
+  body_text: string;
+  cta_text: string;
+  cta_url: string;
+  html_body: string;
+  content_source: "training_lesson" | "delivery_check";
+  preview_id: string;
+}
+
+export function getCampaignEmailTestPreview(token: string, campaignId: string) {
+  return request<CampaignEmailTestPreview>(`/campaigns/${campaignId}/test-email/preview`, {
+    headers: authHeaders(token),
+  });
+}
+
+export interface InboxTestResult {
+  status: "not_sent" | "pending" | "expired" | "scored";
+  points: number | null;
+  channel: "email" | "qr";
+  sent_at: string | null;
+  confirmed_at: string | null;
+  expires_at: string | null;
+}
+
+export function getInboxTestResult(token: string, campaignId: string) {
+  return request<InboxTestResult>(`/campaigns/${campaignId}/test-email/result`, { headers: authHeaders(token) });
+}
+
+export async function confirmInboxTest(receipt: string) {
+  const response = await fetch(`${API_BASE}/public/inbox-test/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "omit",
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    signal: AbortSignal.timeout(20_000),
+    body: JSON.stringify({ token: receipt }),
+  });
+  return parseResponse<{ status: "scored"; points: number }>(response, false);
+}
+
+export function sendCampaignEmailTest(token: string, campaignId: string, previewId: string) {
+  return request<{ status: "accepted" }>(`/campaigns/${campaignId}/test-email`, {
+    method: "POST",
+    headers: authHeaders(token, { "If-Match": `"${previewId}"` }),
   });
 }
 
@@ -1328,6 +1411,12 @@ export async function downloadReport(
 
 export function getEmailIntegration(token: string) {
   return request<EmailIntegration>("/integrations/email", { headers: authHeaders(token) });
+}
+
+export function getCampaignEmailTestAvailability(token: string) {
+  return request<{ available: boolean }>("/integrations/email/campaign-test", {
+    headers: authHeaders(token),
+  });
 }
 
 export function updateEmailIntegration(token: string, payload: Record<string, unknown>) {

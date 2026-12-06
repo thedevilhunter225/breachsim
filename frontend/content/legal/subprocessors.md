@@ -41,6 +41,7 @@ These services act under the customer's own agreements with their providers and 
 | --- | --- |
 | Microsoft 365 (Microsoft Graph) | Sends simulations from a dedicated mailbox in the customer's tenant, using the application permission Mail.Send that the customer's administrator grants and limits to that mailbox. |
 | Google Workspace (Gmail API) | Sends simulations from a dedicated mailbox in the customer's domain, using domain-wide delegation that the customer's administrator limits to the gmail.send scope. |
+| Customer's Business SMTP provider | Sends labeled Email and QR verification messages from the dedicated mailbox the customer authorizes. |
 | Customer identity provider (Microsoft Entra ID or Google) | Signs operators in with single sign-on and, if the customer enables it, provisions participants through SCIM. |
 
 ## Not used in the initial launch

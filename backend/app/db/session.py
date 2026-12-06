@@ -21,6 +21,10 @@ def ensure_schema_compatibility() -> None:
         return
 
     required_columns = {
+        "email_connections": {
+            "smtp_host": "VARCHAR(253)",
+            "smtp_password": "TEXT",
+        },
         "organizations": {
             "email_provider_enabled": "INTEGER NOT NULL DEFAULT 0",
             "email_provider_mode": "VARCHAR(32) NOT NULL DEFAULT 'sandbox'",

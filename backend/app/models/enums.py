@@ -39,6 +39,7 @@ class VerificationStatus(StrEnum):
 class EmailProviderKind(StrEnum):
     MICROSOFT_GRAPH = "microsoft_graph"
     GOOGLE_WORKSPACE = "google_workspace"
+    BUSINESS_SMTP = "business_smtp"
     SMTP_LAB = "smtp_lab"
 
 

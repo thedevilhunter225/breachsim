@@ -20,15 +20,20 @@ from app.api.routes import enterprise as enterprise_routes
 from app.api.routes import public as public_routes
 from app.db.session import SessionLocal
 from app.models.entities import (
+    Campaign,
     DeliveryAttempt,
     DeliverySuppression,
     EmailConnection,
+    Employee,
     EventLog,
     LandingToken,
     Policy,
     QrAssetToken,
+    Scenario,
+    ScenarioVersion,
 )
 from app.models.enums import ConnectionStatus, DeliveryStatus, EventType
+from app.services.scoring import WEIGHTS
 from tests.conftest import login
 
 
@@ -40,8 +45,11 @@ def _approved_campaign(
     sandbox_mode: bool,
     landing_domain_id: str | None = None,
     email_connection_id: str | None = None,
+    employees: list[dict] | None = None,
 ):
-    employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
+    if employees is None:
+        employees = client.get("/api/v1/employees", headers=admin_headers).json()[:1]
+    employee = employees[0]
     scenario_response = client.post(
         "/api/v1/scenarios/generate",
         headers=admin_headers,
@@ -65,7 +73,7 @@ def _approved_campaign(
             "channel": channel,
             "campaign_type": "one_time",
             "throttling_per_hour": 100,
-            "target_employee_ids": [employee["id"]],
+            "target_employee_ids": [target["id"] for target in employees],
             "scenario_ids": [scenario_id],
             "requires_second_approval": False,
             "sandbox_mode": sandbox_mode,
@@ -132,9 +140,82 @@ def test_campaign_run_is_idempotent_and_preview_contains_no_recipient_pii(client
         assert "http://" not in serialized and "https://" not in serialized
 
 
+@pytest.mark.parametrize("channel", ["email", "qr"])
+def test_inbox_test_copy_keeps_its_delivery_scope(client, admin_headers, monkeypatch, channel):
+    _, campaign_id = _approved_campaign(client, admin_headers, channel=channel, sandbox_mode=True)
+    with SessionLocal() as db:
+        campaign = db.get(Campaign, uuid.UUID(campaign_id))
+        scenario = db.get(Scenario, campaign.scenario_links[0].scenario_id)
+        version = db.get(ScenarioVersion, scenario.current_version_id)
+        version.rationale_metadata = {**version.rationale_metadata, "delivery_scope": "inbox_test"}
+        campaign.sandbox_mode = False
+        db.commit()
+
+    monkeypatch.setattr("app.services.delivery._outbound_available", lambda *args: True)
+    headers = {**admin_headers, "Idempotency-Key": f"inbox-{uuid.uuid4()}"}
+    for route in ("runs", "deliver"):
+        response = client.post(f"/api/v1/campaigns/{campaign_id}/{route}", headers=headers, json={})
+        assert response.status_code == 409, response.text
+        assert "configured test inbox" in response.json()["detail"]
+
+    with SessionLocal() as db:
+        campaign = db.get(Campaign, uuid.UUID(campaign_id))
+        assert not db.query(DeliveryAttempt).filter_by(campaign_id=campaign.id).count()
+        campaign.sandbox_mode = True
+        db.commit()
+    preview = client.post(f"/api/v1/campaigns/{campaign_id}/runs", headers=headers, json={})
+    assert preview.status_code == 202, preview.text
+
+
+def _fresh_tracking_pair(client, admin_headers):
+    employees = []
+    for index in range(2):
+        identifier = f"tracking-{uuid.uuid4().hex[:12]}"
+        response = client.post("/api/v1/employees", headers=admin_headers, json={
+            "employee_id": identifier, "full_name": f"Tracking Test {index + 1}",
+            "email": f"{identifier}@example.org", "role_title": "Test operator", "consent_status": "consented",
+        })
+        assert response.status_code == 201, response.text
+        employees.append(response.json())
+    return employees
+
+
+def _tracking_pair_tokens(db, run_id, employees):
+    rows = db.query(DeliveryAttempt, LandingToken).join(
+        LandingToken, LandingToken.delivery_attempt_id == DeliveryAttempt.id,
+    ).filter(DeliveryAttempt.campaign_run_id == uuid.UUID(run_id)).all()
+    assert len(rows) == 2
+    for attempt, token in rows:
+        assert attempt.employee_id == token.employee_id
+        assert attempt.campaign_id == token.campaign_id
+    by_employee = {token.employee_id: token for _, token in rows}
+    first, second = [by_employee[uuid.UUID(employee["id"])] for employee in employees]
+    assert first.token_public_id != second.token_public_id
+    assert first.token_secret_ciphertext != second.token_secret_ciphertext
+    return first, second
+
+
+def _assert_tracking_attribution(first, second, expected_type, *, second_opened=False):
+    with SessionLocal() as db:
+        participants = [first, second] if second_opened else [first]
+        events = db.query(EventLog).filter_by(campaign_id=first.campaign_id).all()
+        assert len(events) == len(participants)
+        attributed = {
+            (event.employee_id, event.delivery_attempt_id, event.landing_token_id, event.event_type)
+            for event in events
+        }
+        assert attributed == {
+            (token.employee_id, token.delivery_attempt_id, token.id, expected_type) for token in participants
+        }
+        for token in participants:
+            assert db.get(Employee, token.employee_id).risk_score == WEIGHTS[expected_type]
+        if not second_opened:
+            assert db.get(Employee, second.employee_id).risk_score == 0
+
+
 def test_email_link_tracking_records_one_click_without_claiming_an_open(client, admin_headers):
-    employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
-    employee_domain = employee["email"].rsplit("@", 1)[1]
+    employees = _fresh_tracking_pair(client, admin_headers)
+    employee_domain = employees[0]["email"].rsplit("@", 1)[1]
     _verify_domain(client, admin_headers, hostname=employee_domain, purpose="recipient")
     _verify_domain(client, admin_headers, hostname=employee_domain, purpose="sender")
     landing_domain = next(
@@ -170,6 +251,7 @@ def test_email_link_tracking_records_one_click_without_claiming_an_open(client, 
         sandbox_mode=False,
         landing_domain_id=landing_domain["id"],
         email_connection_id=connection_id,
+        employees=employees,
     )
     scheduled_for = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     run_response = client.post(
@@ -180,12 +262,8 @@ def test_email_link_tracking_records_one_click_without_claiming_an_open(client, 
     assert run_response.status_code == 202, run_response.text
 
     with SessionLocal() as db:
-        attempt = db.query(DeliveryAttempt).filter(
-            DeliveryAttempt.campaign_run_id == uuid.UUID(run_response.json()["id"])
-        ).one()
-        landing = db.query(LandingToken).filter(LandingToken.delivery_attempt_id == attempt.id).one()
+        landing, other = _tracking_pair_tokens(db, run_response.json()["id"], employees)
         link = f"/api/v1/public/l/{landing.token_public_id}.{landing.token_secret_ciphertext}"
-        landing_id = landing.id
 
     page_click_before_redirect = client.post(
         f"/api/v1/public/training/{link.rsplit('/', 1)[-1]}/events", json={"event_type": "clicked_link"}
@@ -203,15 +281,16 @@ def test_email_link_tracking_records_one_click_without_claiming_an_open(client, 
     )
     assert page_click.status_code == 200, page_click.text
     assert page_click.json()["duplicate"] is True
-    with SessionLocal() as db:
-        events = db.query(EventLog).filter(EventLog.landing_token_id == landing_id).all()
-        assert sum(event.event_type == EventType.CLICKED_LINK for event in events) == 1
-        assert sum(event.event_type == EventType.OPENED_EMAIL for event in events) == 0
+    _assert_tracking_attribution(landing, other, EventType.CLICKED_LINK)
+    other_link = f"/api/v1/public/l/{other.token_public_id}.{other.token_secret_ciphertext}"
+    for _ in range(2):
+        assert client.get(other_link, follow_redirects=False).status_code == 302
+    _assert_tracking_attribution(landing, other, EventType.CLICKED_LINK, second_opened=True)
 
 
 def test_remote_qr_asset_decodes_and_only_destination_open_records_scan(client, admin_headers):
-    employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
-    employee_domain = employee["email"].rsplit("@", 1)[1]
+    employees = _fresh_tracking_pair(client, admin_headers)
+    employee_domain = employees[0]["email"].rsplit("@", 1)[1]
     _verify_domain(client, admin_headers, hostname=employee_domain, purpose="recipient")
     _verify_domain(client, admin_headers, hostname=employee_domain, purpose="sender")
     platform_domain = next(
@@ -247,6 +326,7 @@ def test_remote_qr_asset_decodes_and_only_destination_open_records_scan(client, 
         sandbox_mode=False,
         landing_domain_id=platform_domain["id"],
         email_connection_id=connection_id,
+        employees=employees,
     )
     scheduled_for = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     run_response = client.post(
@@ -258,49 +338,37 @@ def test_remote_qr_asset_decodes_and_only_destination_open_records_scan(client, 
     assert run_response.json()["status"] == "scheduled"
 
     with SessionLocal() as db:
-        attempt = db.query(DeliveryAttempt).filter(
-            DeliveryAttempt.campaign_run_id == uuid.UUID(run_response.json()["id"])
-        ).one()
-        landing = db.query(LandingToken).filter(LandingToken.delivery_attempt_id == attempt.id).one()
-        asset = db.query(QrAssetToken).filter(QrAssetToken.landing_token_id == landing.id).one()
-        asset_token = f"{asset.public_id}.{asset.secret_ciphertext}"
-        before = db.query(EventLog).filter(
-            EventLog.landing_token_id == landing.id,
-            EventLog.event_type == EventType.SCANNED_QR,
-        ).count()
-        assert before == 0
-
-    image_response = client.get(f"/api/v1/public/qr-assets/{asset_token}.png")
-    assert image_response.status_code == 200
-    assert image_response.headers["content-type"] == "image/png"
-    image = Image.open(BytesIO(image_response.content)).convert("RGB")
-    assert image.width >= 320 and image.height >= 320
-    decoded = zxingcpp.read_barcode(image)
-    assert decoded is not None
-    destination = decoded.text
-    assert "/q/" in destination
-
-    # Gmail and Outlook image proxies can fetch the asset repeatedly without
-    # becoming engagement events. Only opening the encoded destination counts.
-    assert client.get(f"/api/v1/public/qr-assets/{asset_token}.png").status_code == 200
-    path = urlsplit(destination).path
-    first_scan = client.get(path, follow_redirects=False)
-    second_scan = client.get(path, follow_redirects=False)
-    assert first_scan.status_code == 302
-    assert second_scan.status_code == 302
+        landing, other = _tracking_pair_tokens(db, run_response.json()["id"], employees)
+        paths = []
+        for token in (landing, other):
+            asset = db.query(QrAssetToken).filter_by(landing_token_id=token.id).one()
+            asset_path = f"/api/v1/public/qr-assets/{asset.public_id}.{asset.secret_ciphertext}.png"
+            image_response = client.get(asset_path)
+            assert image_response.status_code == 200
+            assert image_response.headers["content-type"] == "image/png"
+            image = Image.open(BytesIO(image_response.content)).convert("RGB")
+            assert image.width >= 320 and image.height >= 320
+            decoded = zxingcpp.read_barcode(image)
+            assert decoded is not None
+            path = urlsplit(decoded.text).path
+            assert path.endswith(f"/q/{token.token_public_id}.{token.token_secret_ciphertext}")
+            paths.append(path)
+            assert client.get(asset_path).status_code == 200
+    # Image proxy requests precede any scan and leave both risk scores untouched.
     with SessionLocal() as db:
-        scans = db.query(EventLog).filter(
-            EventLog.landing_token_id == landing.id,
-            EventLog.event_type == EventType.SCANNED_QR,
-        ).count()
-        assert scans == 1
+        assert db.query(EventLog).filter_by(campaign_id=landing.campaign_id).count() == 0
+        assert all(db.get(Employee, token.employee_id).risk_score == 0 for token in (landing, other))
+    for index, path in enumerate(paths):
+        for _ in range(2):
+            assert client.get(path, follow_redirects=False).status_code == 302
+        _assert_tracking_attribution(landing, other, EventType.SCANNED_QR, second_opened=index == 1)
 
     signing_secret = "enterprise-webhook-test-secret"
     os.environ["TEST_PROVIDER_WEBHOOK_SECRET"] = signing_secret
     with SessionLocal() as db:
         connection = db.query(EmailConnection).filter(EmailConnection.id == uuid.UUID(connection_id)).one()
         connection.reconciliation_secret_ref = "env://TEST_PROVIDER_WEBHOOK_SECRET"
-        attempt = db.query(DeliveryAttempt).filter(DeliveryAttempt.id == attempt.id).one()
+        attempt = db.get(DeliveryAttempt, landing.delivery_attempt_id)
         attempt.status = DeliveryStatus.ACCEPTED
         db.commit()
         attempt_id = str(attempt.id)

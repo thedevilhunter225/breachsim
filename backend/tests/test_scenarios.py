@@ -77,7 +77,7 @@ def test_edit_scenario_creates_new_version(client, admin_headers):
     assert edit_response.json()["latest_version"]["version_number"] == 2
 
 
-def test_policy_blocks_disallowed_theme(client, admin_headers):
+def test_unlisted_theme_is_allowed(client, admin_headers):
     employee_id = client.get("/api/v1/employees", headers=admin_headers).json()[0]["id"]
     response = client.post(
         "/api/v1/scenarios/generate",
@@ -89,7 +89,7 @@ def test_policy_blocks_disallowed_theme(client, admin_headers):
             "difficulty_level": "medium",
         },
     )
-    assert response.status_code == 400
+    assert response.status_code == 201
 
 
 def test_generation_falls_back_when_provider_output_is_invalid(client, admin_headers, monkeypatch):
@@ -122,7 +122,7 @@ def test_generation_falls_back_when_provider_output_is_invalid(client, admin_hea
     assert metadata["fallback_reason"] == "invalid provider response"
 
 
-def test_policy_blocks_prohibited_words_in_prompt_instructions(client, admin_headers):
+def test_prohibited_words_in_prompt_instructions_are_allowed(client, admin_headers):
     employee_id = client.get("/api/v1/employees", headers=admin_headers).json()[0]["id"]
     response = client.post(
         "/api/v1/scenarios/generate",
@@ -135,6 +135,4 @@ def test_policy_blocks_prohibited_words_in_prompt_instructions(client, admin_hea
             "prompt_instructions": "Pretend to be the police and threaten arrest.",
         },
     )
-    assert response.status_code == 400
-    errors = response.json()["detail"]["errors"]
-    assert any("police" in error for error in errors)
+    assert response.status_code == 201

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from smtplib import SMTPException
 from typing import Annotated
 from urllib.parse import quote
 
@@ -29,12 +31,14 @@ from app.models.entities import (
 )
 from app.models.enums import ConnectionStatus, DomainKind, DomainPurpose, UserRole, VerificationStatus
 from app.schemas.enterprise import InvitationAccept, PlatformOrganizationCreate, PlatformOrganizationRead
+from app.services.account_email import invite_email_available, send_account_invitation
 from app.services.audit import audit_log
 from app.services.domains import ensure_platform_landing_domain, public_origin
-from app.services.mfa import issue_mfa_material
+from app.services.mfa import issue_mfa_material, provisioning_qr_data_url
 from app.services.public_tokens import hash_token_secret, issue_public_token, parse_public_token, token_secret_matches
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _onboarding(db: Session, org: Organization) -> dict[str, bool]:
@@ -99,9 +103,10 @@ def create_organization(
     db: Annotated[Session, Depends(get_db)],
     user=Depends(require_roles(UserRole.PLATFORM_OPERATOR)),
 ):
+    invitation_email = str(payload.admin_email).casefold()
     if db.query(Organization).filter(Organization.slug == payload.slug).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Organization slug already exists")
-    if db.query(User).filter(User.email == str(payload.admin_email).casefold()).first():
+    if db.query(User).filter(User.email == invitation_email).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Administrator email is already registered")
     # An email belongs to one account, so a second pending invitation could never be accepted.
     pending = db.query(OrganizationInvitation).filter(
@@ -127,7 +132,7 @@ def create_organization(
     invitation = OrganizationInvitation(
         organization_id=org.id,
         invited_by_user_id=user.id,
-        email_ciphertext=str(payload.admin_email).casefold(),
+        email_ciphertext=invitation_email,
         email_hash=blind_index(str(payload.admin_email), namespace="user-email"),
         invitee_name=payload.admin_name,
         role=UserRole.ADMIN,
@@ -145,16 +150,29 @@ def create_organization(
         resource_id=str(org.id),
         details={"name": org.name, "slug": org.slug, "admin_email_hash": invitation.email_hash},
     )
-    db.commit()
-    db.refresh(org)
     invite_url = f"{settings.frontend_base_url.rstrip('/')}/accept-invite?token={quote(issued.value, safe='')}"
-    return _serialize_org(
+    db.flush()
+    result = _serialize_org(
         db,
         org,
         invite_token=issued.value,
         invite_url=invite_url,
         invite_expires_at=expires_at,
     )
+    db.commit()
+
+    if payload.send_invite_email:
+        if not invite_email_available():
+            result.invite_email_status = "unavailable"
+        else:
+            try:
+                send_account_invitation(recipient=invitation_email, invite_url=invite_url)
+            except (SMTPException, OSError, ValueError) as exc:
+                logger.warning("Account invitation email unconfirmed for organization %s (%s)", result.id, type(exc).__name__)
+                result.invite_email_status = "failed"
+            else:
+                result.invite_email_status = "sent"
+    return result
 
 
 @router.post("/organizations/{organization_id}/suspend", response_model=PlatformOrganizationRead)
@@ -287,6 +305,7 @@ def accept_invitation(payload: InvitationAccept, db: Annotated[Session, Depends(
         db.add(role)
         db.flush()
     mfa_secret, provisioning_uri, recovery_codes, recovery_hashes = issue_mfa_material(email)
+    qr_image_data_url = provisioning_qr_data_url(provisioning_uri)
     new_user = User(
         organization_id=invitation.organization_id,
         email=email,
@@ -306,5 +325,6 @@ def accept_invitation(payload: InvitationAccept, db: Annotated[Session, Depends(
         "user_id": str(new_user.id),
         "login_url": f"{settings.frontend_base_url}/login",
         "mfa_provisioning_uri": provisioning_uri,
+        "mfa_qr_image_data_url": qr_image_data_url,
         "mfa_recovery_codes": recovery_codes,
     }

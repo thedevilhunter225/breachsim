@@ -23,6 +23,7 @@ import { useSession } from "@/components/session-provider";
 import { EnterpriseSetupConsole } from "@/components/enterprise-setup-console";
 import {
   createOperator,
+  getCampaignEmailTestAvailability,
   getCurrentOrg,
   getEmailIntegration,
   getImpersonationSettings,
@@ -44,13 +45,14 @@ import {
 import { canManageContent } from "@/lib/roles";
 
 type TabKey = "launch" | "organization" | "operators" | "email" | "sms" | "impersonation";
+const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 
 const TABS: Array<{ key: TabKey; label: string; icon: LucideIcon }> = [
   { key: "launch", label: "Launch setup", icon: CloudCog },
   { key: "organization", label: "Organization", icon: Building2 },
   { key: "operators", label: "Operators", icon: UsersRound },
-  { key: "email", label: "Email", icon: Mail },
-  { key: "sms", label: "SMS", icon: MessageSquare },
+  { key: "email", label: "Inbox testing", icon: Mail },
+  { key: "sms", label: "SMS testing", icon: MessageSquare },
   { key: "impersonation", label: "Impersonation", icon: Video },
 ];
 
@@ -93,10 +95,12 @@ export function SettingsConsole() {
   const [tab, setTab] = useState<TabKey>("launch");
   const [org, setOrg] = useState(defaultOrg);
   const [email, setEmail] = useState(defaultEmail);
+  const [inboxTestAvailable, setInboxTestAvailable] = useState(false);
   const [sms, setSms] = useState(defaultSms);
   const [smsDemoRecipient, setSmsDemoRecipient] = useState("");
   const [impersonation, setImpersonation] = useState<ImpersonationSettings | null>(null);
   const [operators, setOperators] = useState<OperatorAccount[]>([]);
+  const [showInactiveOperators, setShowInactiveOperators] = useState(false);
   const [operatorForm, setOperatorForm] = useState({
     full_name: "",
     email: "",
@@ -110,15 +114,19 @@ export function SettingsConsole() {
   const load = useCallback(async () => {
     if (!session) return;
     const isAdmin = session.user.roles.includes("admin");
-    const [orgValue, emailValue, smsValue, impersonationValue, operatorValues] = await Promise.all([
+    const [orgValue, emailValue, smsValue, impersonationValue, operatorValues, inboxTest] = await Promise.all([
       getCurrentOrg(session.access_token),
       getEmailIntegration(session.access_token),
       getSmsIntegration(session.access_token).catch(() => null),
       getImpersonationSettings(session.access_token).catch(() => null),
       isAdmin ? getOperators(session.access_token) : Promise.resolve([]),
+      isAdmin && !demoMode
+        ? getCampaignEmailTestAvailability(session.access_token).catch(() => ({ available: false }))
+        : { available: false },
     ]);
     setOrg(orgValue);
     setEmail({ ...defaultEmail, ...emailValue, smtp_password: "" });
+    setInboxTestAvailable(inboxTest.available);
     if (smsValue) setSms({ ...defaultSms, ...smsValue, sms_auth_token: "" });
     setImpersonation(impersonationValue);
     setOperators(operatorValues);
@@ -160,6 +168,16 @@ export function SettingsConsole() {
     );
   }
 
+  const gmailSmtp = email.smtp_host?.trim().toLowerCase() === "smtp.gmail.com";
+  const showInboxTest = demoMode || inboxTestAvailable;
+  const showSmsTest = demoMode || (sms.sms_provider_enabled && sms.sms_provider_mode === "android_demo");
+  const visibleTabs = TABS.filter(({ key }) => {
+    if (key === "operators") return session?.user.roles.includes("admin");
+    if (key === "email") return showInboxTest;
+    if (key === "sms") return showSmsTest;
+    return true;
+  });
+
   return (
     <div className="space-y-4">
       <section className="workspace-page-header">
@@ -170,7 +188,7 @@ export function SettingsConsole() {
         </p>
 
         <nav className="workspace-tabs" aria-label="Settings sections">
-          {TABS.filter((entry) => entry.key !== "operators" || session?.user.roles.includes("admin")).map((entry) => {
+          {visibleTabs.map((entry) => {
             const Icon = entry.icon;
             const active = tab === entry.key;
             return (
@@ -372,7 +390,17 @@ export function SettingsConsole() {
           </div>
 
           <div className="mt-5 space-y-3">
-            {operators.map((operator) => (
+            {operators.some((operator) => !operator.is_active) ? (
+              <label className="flex items-center gap-2 text-sm text-muted">
+                <input
+                  type="checkbox"
+                  checked={showInactiveOperators}
+                  onChange={(event) => setShowInactiveOperators(event.target.checked)}
+                />
+                Show inactive accounts
+              </label>
+            ) : null}
+            {operators.filter((operator) => operator.is_active || showInactiveOperators).map((operator) => (
               <div key={operator.id} className="rounded-xl border border-line bg-surface p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -436,11 +464,11 @@ export function SettingsConsole() {
         </section>
       ) : null}
 
-      {tab === "email" ? (
+      {tab === "email" && showInboxTest ? (
         <section className="card p-5 md:p-6">
           <SectionHeader
-            title="SMTP demo adapter"
-            subtitle="Local/demo use only. Enterprise campaigns use Microsoft Graph or Google Workspace from Launch setup."
+            title="SMTP test sender"
+            subtitle="Use this sender for the configured practice inbox. For scored Email and QR campaigns, connect a mailbox in Launch setup."
           />
 
           <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -497,10 +525,14 @@ export function SettingsConsole() {
                 type="password"
                 className="field"
                 value={email.smtp_password}
-                placeholder={email.has_password ? "Saved — enter only to replace" : "App password"}
+                placeholder={email.has_password ? "Saved — enter only to replace" : gmailSmtp ? "App password" : "Mailbox password"}
                 onChange={(event) => setEmail({ ...email, smtp_password: event.target.value })}
               />
-              <p className="field-hint">Encrypted at rest. Use an app password, never your account password.</p>
+              <p className="field-hint">
+                {gmailSmtp
+                  ? "Use a Gmail app password. Stored encrypted at rest."
+                  : "Use this mailbox's SMTP password (for Hostinger, its mailbox password). Stored encrypted at rest."}
+              </p>
             </div>
             <TextField
               id="smtp-from"
@@ -564,14 +596,13 @@ export function SettingsConsole() {
           </button>
 
           <Hint>
-            For Gmail use <code className="font-mono">smtp.gmail.com</code> on port{" "}
-            <code className="font-mono">587</code> with a Gmail app password. Then use{" "}
-            <strong>Send live email</strong> on an approved email campaign.
+            Use <strong>Send email test</strong> or <strong>Send QR test</strong> on an approved campaign.
+            Test delivery also requires the sender and inbox to match the server configuration.
           </Hint>
         </section>
       ) : null}
 
-      {tab === "sms" ? (
+      {tab === "sms" && showSmsTest ? (
         <section className="card p-5 md:p-6">
           <SectionHeader
             title="SMS delivery"

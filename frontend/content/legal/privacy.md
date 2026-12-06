@@ -90,7 +90,7 @@ BreachSim requires zero data retention on its Together AI account, so that promp
 
 BreachSim is hosted on Microsoft Azure in [Primary Azure region], with a disaster-recovery copy of the database in [Secondary Azure region]. Requests reach the service through Azure Front Door, a global edge network, so connection data may pass through Microsoft edge locations outside these regions. Evidence exports are kept in geo-redundant storage that is replicated to [Evidence storage secondary region].
 
-Simulated emails are sent from a mailbox in the customer's own Microsoft 365 or Google Workspace tenant, using access the customer grants. That provider processes the message, including your name and work email address, under the customer's own agreement with it.
+Simulated emails are sent from a mailbox in the customer's own Microsoft 365 or Google Workspace tenant, using access the customer grants. Customers can also send labeled Email and QR verification messages through their own Business SMTP provider. The selected provider processes the message and your work email address under the customer's agreement with it. A personalized message can also include your name.
 
 The current subprocessors are listed on the [subprocessors page](/legal/subprocessors). Where personal data is transferred to another country, transfers are protected by [Transfer mechanism].
 

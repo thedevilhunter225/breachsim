@@ -44,5 +44,6 @@ class TokenResponse(BaseModel):
     # Browser sessions receive the token only as a Secure, HttpOnly cookie. An
     # explicit non-browser API client may opt in to a bearer response.
     access_token: str | None = None
+    access_token_expires_in_seconds: int | None = Field(default=None, ge=0)
     token_type: str = "bearer"
     user: UserSummary

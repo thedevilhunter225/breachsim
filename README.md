@@ -17,10 +17,12 @@ data.
 
 | Channel | Enterprise behavior | Delivery provider |
 |---|---|---|
-| **Email** | Branded HTML/text email with a unique approved-platform link | Microsoft Graph or Gmail API |
-| **QR** | Standards-compliant 320px+ PNG displayed inline through a non-tracking image endpoint | Microsoft Graph or Gmail API |
+| **Email** | HTML/text email with a unique approved-platform link | Microsoft Graph, Gmail API, or Business SMTP verification |
+| **QR** | Standards-compliant 320px+ PNG displayed inline through a non-tracking image endpoint | Microsoft Graph, Gmail API, or Business SMTP verification |
 
-SMTP remains a local/demo adapter and is refused by the production run path. SMS, voice
+Business SMTP sends a standard labeled verification message through a customer-owned mailbox.
+Configure it under **Settings → Launch setup**. Clicks and QR destination opens use the normal
+campaign tracking and employee scoring. The separate SMTP inbox-test adapter uses practice receipts. SMS, voice
 cloning and video impersonation remain disabled or sandbox-only for the initial launch.
 
 ---
@@ -195,8 +197,7 @@ for each channel so you can walk the flow on screen.
 
 ## Guardrails
 
-Enforced **server-side**, before content is generated — a violating scenario is refused, not
-warned about.
+The channel, theme, difficulty, word-list and training-domain settings are advisory: they guide generation, but a scenario is not refused for breaking them. The delivery rules below are enforced **server-side**.
 
 - **Policy engine** — allowed channels, themes, difficulty levels, prohibited words and
   topics, approved training domains, working hours, per-employee frequency cap.
@@ -230,7 +231,7 @@ leakage, scoring), SMS GSM-7/UCS-2 segmentation, delivery semantics, and report 
 ## Third-party services
 
 Local development can run with the deterministic generator and sandbox delivery. Live
-enterprise campaigns require the customer's Microsoft 365 or Google Workspace authorization,
+enterprise campaigns require an authorized sender connection (Microsoft 365, Google Workspace, or Business SMTP verification),
 verified DNS and the Azure production services. Together AI is optional technically but is
 the configured production narrative provider; its account-level ZDR setting must be confirmed.
 

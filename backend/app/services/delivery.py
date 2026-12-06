@@ -38,9 +38,9 @@ from app.core.config import is_production_environment, settings
 from app.models.entities import Campaign, DeliveryAttempt, Employee, LandingToken, Organization, Scenario
 from app.models.enums import CampaignStatus, Channel, ConsentStatus, DeliveryStatus, EventType
 from app.services.audit import audit_log
-from app.services.campaign_approvals import require_campaign_approval
-from app.services.email_integration import send_lab_email
-from app.services.email_rendering import display_cta_text
+from app.services.campaign_approvals import require_campaign_approval, require_campaign_delivery_scope
+from app.services.email_integration import fixed_lab_recipients, lab_email_transport_available, send_lab_email
+from app.services.email_rendering import display_cta_text, greets_recipient, personalize_locally
 from app.services.events import create_event
 from app.services.policy_engine import get_or_create_policy
 from app.services.sms_integration import send_lab_sms
@@ -479,6 +479,7 @@ def deliver_campaign(db: Session, *, campaign_id, actor) -> list[DeliveryAttempt
     outbound_available = _outbound_available(campaign.channel, organization)
     if outbound_available:
         require_campaign_approval(campaign)
+        require_campaign_delivery_scope(latest_version)
     if not outbound_available:
         adapter = _activate_in_platform_attempt
 
@@ -566,7 +567,13 @@ def _outbound_available(channel: Channel, organization: Organization | None) -> 
         # workers. The legacy SMTP/SMS path remains available to local demos.
         return False
     if channel in {Channel.EMAIL, Channel.QR}:
-        return bool(organization.email_provider_enabled and organization.email_provider_mode == "lab")
+        allowed = {address.casefold() for address in (organization.smtp_recipient_allowlist or [])}
+        return bool(
+            lab_email_transport_available()
+            and organization.email_provider_enabled
+            and organization.email_provider_mode == "lab"
+            and allowed.intersection(fixed_lab_recipients())
+        )
     if channel == Channel.SMS:
         return bool(organization.sms_provider_enabled and organization.sms_provider_mode == "lab")
     return False
@@ -589,28 +596,35 @@ def _deliver_email_attempt(db: Session, *, organization, employee, token, latest
     send_lab_email(
         org=organization,
         recipient=employee.email,
-        subject=latest_version.subject,
-        body_text=latest_version.body_copy,
+        subject=personalize_locally(latest_version.subject, employee=employee, organization=organization),
+        body_text=personalize_locally(latest_version.body_copy, employee=employee, organization=organization),
         cta_url=f"{settings.frontend_base_url}/training/{token.token}",
-        cta_text=display_cta_text(latest_version.cta_text),
+        cta_text=personalize_locally(
+            display_cta_text(latest_version.cta_text), employee=employee, organization=organization
+        ),
     )
     return "lab_email"
 
 
 def _deliver_qr_email_attempt(db: Session, *, organization, employee, token, latest_version, **_) -> str:
     scan_url = entry_url(Channel.QR, token.token)
+    body_text = personalize_locally(latest_version.body_copy, employee=employee, organization=organization)
+    if not greets_recipient(body_text):
+        body_text = f"Dear {employee.full_name.split()[0]},\n\n{body_text}"
     send_lab_email(
         org=organization,
         recipient=employee.email,
-        subject=latest_version.subject,
+        subject=personalize_locally(latest_version.subject, employee=employee, organization=organization),
         body_text=(
-            f"Dear {employee.full_name.split()[0]},\n\n{latest_version.body_copy}\n\n"
+            f"{body_text}\n\n"
             "1. Open your phone camera.\n"
             "2. Scan the QR code shown in this email.\n"
             "3. Review the page before taking any requested action."
         ),
         cta_url=scan_url,
-        cta_text=latest_version.cta_text or "Open the secure page",
+        cta_text=personalize_locally(
+            display_cta_text(latest_version.cta_text), employee=employee, organization=organization
+        ),
         html_body=_qr_email_html(
             organization=organization,
             employee=employee,
@@ -627,6 +641,7 @@ def _qr_email_html(*, organization, employee, latest_version, scan_url: str) -> 
     heading = escape(latest_version.subject)
     body = escape(latest_version.body_copy).replace("\n", "<br>")
     first_name = escape(employee.full_name.split()[0])
+    greeting_html = "" if greets_recipient(latest_version.body_copy) else f'<p style="margin:0 0 22px;">Dear {first_name},</p>'
     company_name = escape(organization.name)
     safe_scan_url = escape(scan_url, quote=True)
     qr_table = _qr_html_table(scan_url)
@@ -650,7 +665,7 @@ def _qr_email_html(*, organization, employee, latest_version, scan_url: str) -> 
             </tr>
             <tr>
               <td style="padding:30px 38px 36px;font-size:16px;line-height:25px;">
-                <p style="margin:0 0 22px;">Dear {first_name},</p>
+                {greeting_html}
                 <p style="margin:0 0 25px;">{body}</p>
                 <p style="margin:0 0 18px;font-weight:600;">Scan the QR code below with your phone camera to continue.</p>
                 <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;">
@@ -689,7 +704,7 @@ def _deliver_sms_attempt(db: Session, *, organization, employee, attempt, token,
     provider_message_id = send_lab_sms(
         org=organization,
         recipient=employee.phone,
-        body_text=latest_version.body_copy,
+        body_text=personalize_locally(latest_version.body_copy, employee=employee, organization=organization),
         cta_url=f"{settings.frontend_base_url}/training/{token.token}",
     )
     if provider_message_id:

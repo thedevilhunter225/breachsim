@@ -48,9 +48,9 @@ const CHANNELS: Array<{
   blurb: string;
   requiresPersona: boolean;
 }> = [
-  { value: "email", label: "Email", icon: Mail, blurb: "Classic inbox lure with tracked link.", requiresPersona: false },
+  { value: "email", label: "Email", icon: Mail, blurb: "Preview the email subject and message body.", requiresPersona: false },
   { value: "sms", label: "SMS", icon: MessageSquare, blurb: "Smishing message to an allowlisted number.", requiresPersona: false },
-  { value: "qr", label: "QR", icon: QrCode, blurb: "Email with an embedded, uniquely tracked QR code.", requiresPersona: false },
+  { value: "qr", label: "QR", icon: QrCode, blurb: "An email with a QR code embedded in the message.", requiresPersona: false },
   { value: "vishing", label: "Voice", icon: PhoneCall, blurb: "Branching call script with live pressure.", requiresPersona: true },
   { value: "deepfake", label: "Deepfake", icon: Video, blurb: "Synthetic media impersonation of an approved persona.", requiresPersona: true },
 ];
@@ -70,14 +70,20 @@ const THEMES = [
   "executive approval request",
 ];
 
+const awarenessBrief = "Keep it concise and use a friendly tone.";
+const scenarioBrief = "Make it look like a normal internal workflow notification for this employee's role. Keep the initial message realistic and concise.";
+
+function initialBrief(channel: string) {
+  return channel === "email" || channel === "qr" ? awarenessBrief : scenarioBrief;
+}
+
 const defaultForm = {
   employee_id: "",
   channel: "email",
   theme: "invoice/payment approval",
   difficulty_level: "medium",
   persona_id: "",
-  prompt_instructions:
-    "Make it look like a normal internal workflow notification for this employee's role. Keep the initial message realistic and concise.",
+  prompt_instructions: awarenessBrief,
 };
 
 /* ----------------------------------------------------------------- helpers */
@@ -106,6 +112,8 @@ function aiProviderLabel(metadata?: Record<string, unknown>) {
   const provider = typeof metadata?.provider === "string" ? metadata.provider : "rule-based";
   const model = typeof metadata?.model === "string" ? metadata.model : "fallback";
   if (provider === "together") return `Together AI · ${model}`;
+  if (provider === "opencode-go") return `OpenCode Go · ${model}`;
+  if (provider === "openuncensored") return `OpenUncensored · ${model}`;
   if (metadata?.provider_status === "fallback") return "Built-in fallback";
   return "Built-in generator";
 }
@@ -161,6 +169,7 @@ export function ScenarioLabConsole() {
   }, [usablePersonas, form.channel]);
 
   const activeChannel = channelMeta(form.channel);
+  const isEmailChannel = form.channel === "email" || form.channel === "qr";
   const needsPersona = activeChannel.requiresPersona;
   const personaMissing = needsPersona && compatiblePersonas.length === 0;
 
@@ -204,7 +213,7 @@ export function ScenarioLabConsole() {
   async function handleGenerate() {
     if (!session) return;
     setIsGenerating(true);
-    setNotice({ tone: "info", text: "Generating scenario content and building the interaction script…" });
+    setNotice({ tone: "info", text: "Generating scenario…" });
     try {
       const payload: Record<string, unknown> = {
         employee_id: form.employee_id,
@@ -215,8 +224,13 @@ export function ScenarioLabConsole() {
       };
       if (needsPersona && form.persona_id) payload.persona_id = form.persona_id;
 
-      await generateScenario(session.access_token, payload);
-      setNotice({ tone: "ok", text: "Scenario generated. Review it in the content library, then approve it for campaign use." });
+      const scenario = await generateScenario(session.access_token, payload);
+      setNotice({
+        tone: "ok",
+        text: scenario.latest_version?.rationale_metadata?.delivery_scope === "inbox_test"
+          ? "Inbox-test draft ready. Review and approve it in the content library."
+          : "Scenario generated. Review it in the content library, then approve it for campaign use.",
+      });
       await loadData();
     } catch (error) {
       setNotice({ tone: "error", text: readError(error) });
@@ -342,7 +356,13 @@ export function ScenarioLabConsole() {
                   <button
                     key={channel.value}
                     type="button"
-                    onClick={() => setForm({ ...form, channel: channel.value })}
+                    onClick={() => setForm({
+                      ...form,
+                      channel: channel.value,
+                      prompt_instructions: form.prompt_instructions === initialBrief(form.channel)
+                        ? initialBrief(channel.value)
+                        : form.prompt_instructions,
+                    })}
                     title={channel.blurb}
                     className={clsx(
                       "flex flex-col items-center gap-1.5 rounded-lg border px-1 py-2.5 transition",
@@ -468,11 +488,19 @@ export function ScenarioLabConsole() {
               </label>
               <textarea
                 id="gen-prompt"
+                aria-describedby={isEmailChannel ? "gen-prompt-hint" : undefined}
                 className="field min-h-24"
                 value={form.prompt_instructions}
                 onChange={(event) => setForm({ ...form, prompt_instructions: event.target.value })}
-                placeholder="Tell the generator what kind of scenario to produce for this employee context."
+                placeholder={isEmailChannel
+                  ? "The sample invoice is under review. Use a short greeting."
+                  : "Tell the generator what kind of scenario to produce for this employee context."}
               />
+              {isEmailChannel ? (
+                <p className="field-hint" id="gen-prompt-hint">
+                  For an inbox test, describe a fictional record and its status.
+                </p>
+              ) : null}
             </div>
 
             {notice ? (
@@ -617,7 +645,7 @@ function ScenarioCard({
             <div>
               <div className="eyebrow">{bodyLabel(scenario.channel)}</div>
               <p className="mt-1.5 whitespace-pre-line rounded-lg bg-surface-muted p-3.5 text-[0.85rem] leading-relaxed text-ink">
-                {version.body_copy}
+                {version.preview_body_copy ?? version.body_copy}
               </p>
             </div>
 
@@ -625,7 +653,11 @@ function ScenarioCard({
 
             <div className="grid gap-3 border-t border-line pt-4 sm:grid-cols-3">
               <Field label="Generator" value={aiProviderLabel(version.rationale_metadata)} />
-              <Field label="Difficulty score" value={`${version.difficulty_score}/100`} />
+              {version.rationale_metadata?.training_only === true ? (
+                <Field label="Exercise difficulty" value={scenario.difficulty_level} />
+              ) : (
+                <Field label="Difficulty score" value={`${version.difficulty_score}/100`} />
+              )}
               <Field
                 label="Policy check"
                 value={version.validation_result?.passed ? "Passed" : "Needs review"}
@@ -690,6 +722,9 @@ function ScenarioCard({
                 value={editForm.body_copy}
                 onChange={(event) => onEditFormChange({ ...editForm, body_copy: event.target.value })}
               />
+              {version?.rationale_metadata?.training_only === true && version.body_copy.includes("{{first_name}}") ? (
+                <p className="field-hint">BreachSim replaces <code>{"{{first_name}}"}</code> with the recipient’s first name in the preview and inbox test.</p>
+              ) : null}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>

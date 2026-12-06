@@ -78,7 +78,7 @@ function channelCopy(channel: string) {
 
   if (channel === "sms") {
     return {
-      app: "Northwind Secure Inbox",
+      app: "BreachSim Security Awareness",
       eyebrow: "Mobile verification",
       headline: "Action required from mobile alert",
       intro: "A workflow alert was opened from a mobile message. Confirm the source before taking action.",
@@ -90,7 +90,7 @@ function channelCopy(channel: string) {
 
   if (channel === "vishing") {
     return {
-      app: "Northwind Call Desk",
+      app: "BreachSim Security Awareness",
       eyebrow: "Voice callback",
       headline: "Verify callback request",
       intro: "A phone-based request claims a workflow needs confirmation. Use known channels before sharing details.",
@@ -101,7 +101,7 @@ function channelCopy(channel: string) {
   }
 
   return {
-    app: "Northwind WorkHub",
+    app: "BreachSim Security Awareness",
     eyebrow: "Secure workflow",
     headline: "Review assigned request",
     intro: "This workflow item was opened from a message. Confirm the source before taking action.",

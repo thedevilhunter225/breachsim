@@ -37,13 +37,13 @@ const CHANNEL_CATALOGUE: Array<{
     value: "email",
     label: "Email",
     icon: Mail,
-    description: "Email with a unique, expiring training link, sent from your Microsoft 365 or Google Workspace sender to verified recipient domains.",
+    description: "Email with a unique, expiring training link, sent from your authorized campaign mailbox to verified recipient domains.",
   },
   {
     value: "sms",
     label: "SMS / smishing",
     icon: MessageSquare,
-    description: "Sandbox only for the initial launch. A local demo adapter can text up to four allowlisted test numbers.",
+    description: "SMS exercises are available as campaign previews.",
   },
   {
     value: "qr",
@@ -170,8 +170,9 @@ export function PoliciesConsole() {
             <div className="section-title">Simulation governance</div>
             <h1 className="display-font mt-1.5 text-2xl font-bold text-ink">Controls and launch rules</h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-              These guardrails are enforced server-side before any content is generated. A scenario that violates
-              them is refused, not warned about.
+              These lists describe how this organization wants its simulations written. They are advisory: they
+              guide operators and the generator, but a scenario is not refused for breaking them. The launch
+              controls further down are still applied at send time.
             </p>
           </div>
           {isAdmin ? (
@@ -203,8 +204,8 @@ export function PoliciesConsole() {
           <h2 className="display-font text-lg font-bold text-ink">Permitted delivery channels</h2>
         </div>
         <p className="mt-1.5 text-[0.84rem] leading-relaxed text-muted">
-          A channel that is switched off here cannot be used to generate a scenario, regardless of any other
-          setting. New capabilities ship disabled so an upgrade never silently widens what your organization runs.
+          Switching a channel off marks it as out of scope for this organization. It is still offered when
+          generating a scenario.
         </p>
 
         <div className="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -265,7 +266,8 @@ export function PoliciesConsole() {
       <section className="card p-5 md:p-6">
         <h2 className="display-font text-lg font-bold text-ink">Permitted scenario themes</h2>
         <p className="mt-1.5 text-[0.84rem] leading-relaxed text-muted">
-          The generator may only build content around a theme selected here.
+          Themes selected here fill the theme picker in the scenario lab. Keep the list to what this organization
+          actually runs.
         </p>
 
         <div className="mt-4 flex flex-wrap gap-2">
@@ -332,7 +334,8 @@ export function PoliciesConsole() {
             <h2 className="display-font text-lg font-bold text-ink">Hard blocks</h2>
           </div>
           <p className="mt-1.5 text-[0.84rem] leading-relaxed text-muted">
-            Content containing any of these is rejected outright, before a scenario is ever saved.
+            A reference list for reviewers. Content that uses one of these is a prompt to look closer, not an
+            automatic refusal.
           </p>
 
           <div className="mt-4">

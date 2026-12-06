@@ -67,6 +67,9 @@ export async function getTrainingToken(token: string) {
   return fetchJSON(`/public/training/${token}`, {
     token,
     landing_type: "email",
+    assessment_only: false,
+    assessment_entry_path: null as string | null,
+    sandbox_preview: true,
     training_banner: "Training simulation. No real credentials are stored.",
   });
 }

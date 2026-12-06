@@ -50,6 +50,7 @@ x-backend-environment: &backend-environment
   MICROSOFT_GRAPH_CLIENT_SECRET_REF: kv://microsoft-graph-client-secret
   MICROSOFT_GRAPH_REDIRECT_URI: https://${DOMAIN}/api/v1/email-connections/microsoft/callback
   GOOGLE_SERVICE_ACCOUNT_SECRET_REF: kv://google-service-account
+  BUSINESS_SMTP_ALLOWED_HOSTS: ${BUSINESS_SMTP_ALLOWED_HOSTS-smtp.hostinger.com}
   SSO_CALLBACK_URL: https://${DOMAIN}/api/v1/auth/sso/callback
   MEDIA_STORAGE_DIR: /data/media
   REPORT_EXPORT_DIR: /data/reports
@@ -117,7 +118,13 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
-    environment: *backend-environment
+    environment:
+      <<: *backend-environment
+      ACCOUNT_EMAIL_SMTP_HOST: ${ACCOUNT_EMAIL_SMTP_HOST:-}
+      ACCOUNT_EMAIL_SMTP_PORT: ${ACCOUNT_EMAIL_SMTP_PORT:-465}
+      ACCOUNT_EMAIL_SMTP_USERNAME: ${ACCOUNT_EMAIL_SMTP_USERNAME:-}
+      ACCOUNT_EMAIL_SMTP_PASSWORD: ${ACCOUNT_EMAIL_SMTP_PASSWORD:-}
+      ACCOUNT_EMAIL_FROM: ${ACCOUNT_EMAIL_FROM:-}
     command:
       [
         "uvicorn",

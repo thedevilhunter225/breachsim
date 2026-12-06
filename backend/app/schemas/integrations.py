@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field
+import hashlib
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, EmailStr, Field, computed_field
 
 
 class EmailIntegrationRead(BaseModel):
@@ -25,6 +29,46 @@ class EmailIntegrationUpdate(BaseModel):
     smtp_from_email: EmailStr | None = None
     smtp_sender_name: str | None = None
     smtp_recipient_allowlist: list[EmailStr] = Field(default_factory=list)
+
+
+class CampaignEmailTestAvailability(BaseModel):
+    available: bool
+
+
+class CampaignEmailTestPreview(BaseModel):
+    sender_name: str
+    sender_email: str
+    recipient: str
+    subject: str
+    body_text: str
+    cta_text: str
+    cta_url: str
+    html_body: str
+    content_source: Literal["training_lesson", "delivery_check"]
+
+    @computed_field
+    @property
+    def preview_id(self) -> str:
+        content = self.model_dump_json(exclude={"preview_id"})
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+class CampaignEmailTestRead(BaseModel):
+    status: Literal["accepted"] = "accepted"
+
+
+class CampaignEmailTestResult(BaseModel):
+    status: Literal["not_sent", "pending", "expired", "scored"]
+    channel: Literal["email", "qr"]
+    points: int | None = None
+    sent_at: datetime | None = None
+    confirmed_at: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class InboxTestConfirmation(BaseModel):
+    status: Literal["scored"] = "scored"
+    points: int
 
 
 class SmsIntegrationRead(BaseModel):

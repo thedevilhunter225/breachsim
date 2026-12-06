@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from app.core.config import settings
 from app.db.session import SessionLocal
-from app.models.entities import EventLog, LandingToken
+from app.models.entities import DeliveryAttempt, Employee, EventLog, LandingToken, TrainingAssignment
 
 
 def _sandbox_landing_token(client, admin_headers, manager_headers, name: str) -> str:
@@ -73,3 +74,40 @@ def test_public_pages_cannot_report_server_side_events(client, admin_headers, ma
     for event_type in ["training_completed", "delivered", "opened_email", "answered_call"]:
         response = client.post(f"/api/v1/public/training/{token}/events", json={"event_type": event_type})
         assert response.status_code == 422, (event_type, response.text)
+
+
+def test_assessment_links_score_live_entries_only_and_do_not_assign_lessons(
+    client, admin_headers, manager_headers, monkeypatch,
+):
+    token = _sandbox_landing_token(client, admin_headers, manager_headers, "Assessment-only exercise")
+    with SessionLocal() as db:
+        landing = db.query(LandingToken).filter_by(token=token).one()
+        employee = db.get(Employee, landing.employee_id)
+        monkeypatch.setattr(settings, "email_qr_assessment_workspace", employee.organization.slug)
+        employee_id, attempt_id, campaign_id = employee.id, landing.delivery_attempt_id, landing.campaign_id
+        baseline = employee.risk_score
+
+    path = f"/api/v1/public/training/{token}"
+    redirect = f"/api/v1/public/l/{token}"
+    initial_ids = {event.id for event in _events_for(token)}
+    assert client.get(path).json() == {
+        "assessment_only": True, "sandbox_preview": True, "landing_type": "email", "assessment_entry_path": None,
+    }
+    assert client.get(redirect, follow_redirects=False).status_code == 302
+    for event in ("clicked_link", "submitted_form_boolean"):
+        assert client.post(f"{path}/events", json={"event_type": event}).json()["recorded"] is False
+    with SessionLocal() as db:
+        assert db.get(Employee, employee_id).risk_score == baseline
+        assert {event.id for event in _events_for(token)} == initial_ids
+        db.get(DeliveryAttempt, attempt_id).sandbox_mode = False  # Model a previously issued live SMTP link.
+        db.commit()
+
+    assert client.get(path).json()["assessment_entry_path"] == f"/l/{token}"
+    assert {event.id for event in _events_for(token)} == initial_ids
+    for _ in range(2):
+        assert client.get(redirect, follow_redirects=False).status_code == 302
+    assert client.post(f"{path}/events", json={"event_type": "clicked_link"}).json()["recorded"] is False
+    assert [event.event_type.value for event in _events_for(token) if event.id not in initial_ids] == ["clicked_link"]
+    with SessionLocal() as db:
+        assert db.query(TrainingAssignment).filter_by(employee_id=employee_id, campaign_id=campaign_id).count() == 0
+        assert db.get(Employee, employee_id).risk_score > 0

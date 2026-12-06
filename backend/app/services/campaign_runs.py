@@ -40,15 +40,23 @@ from app.models.enums import (
     ConsentStatus,
     DeliveryStatus,
     DomainPurpose,
+    EmailProviderKind,
     EmployeeStatus,
     EventType,
     OutboxStatus,
     VerificationStatus,
 )
 from app.services.audit import audit_log
-from app.services.campaign_approvals import require_campaign_approval
+from app.services.campaign_approvals import require_campaign_approval, require_campaign_delivery_scope
 from app.services.domains import ensure_platform_landing_domain, public_origin
 from app.services.email_providers import EmailEnvelope, ProviderError, provider_for_connection
+from app.services.email_providers.business_smtp import (
+    VERIFICATION_BODY,
+    VERIFICATION_CTA,
+    VERIFICATION_SENDER_NAME,
+    VERIFICATION_SUBJECT,
+    BusinessSmtpProvider,
+)
 from app.services.email_rendering import render_campaign_email
 from app.services.events import create_event
 from app.services.policy_engine import get_or_create_policy
@@ -129,13 +137,15 @@ def _public_base(hostname: str) -> str:
     return public_origin(hostname)
 
 
-def public_entry_url(*, hostname: str, channel: Channel, token: str) -> str:
+def public_entry_url(*, hostname: str, channel: Channel, token: str, verified_https: bool = False) -> str:
     route = "q" if channel == Channel.QR else "l"
-    return f"{_public_base(hostname)}/{route}/{token}"
+    origin = f"https://{hostname}" if verified_https else _public_base(hostname)
+    return f"{origin}/{route}/{token}"
 
 
-def public_qr_asset_url(*, hostname: str, token: str) -> str:
-    return f"{_public_base(hostname)}/qr-assets/{token}.png"
+def public_qr_asset_url(*, hostname: str, token: str, verified_https: bool = False) -> str:
+    origin = f"https://{hostname}" if verified_https else _public_base(hostname)
+    return f"{origin}/qr-assets/{token}.png"
 
 
 def _active_domains(db: Session, organization_id, purpose: DomainPurpose) -> list[OrganizationDomain]:
@@ -219,6 +229,16 @@ def create_campaign_run(
         return existing
 
     campaign, scenario, version, org = _load_launch_components(db, campaign_id=campaign_id, actor=actor)
+    # Inbox-only drafts must not be sent through a campaign connection. Business
+    # SMTP uses its own immutable verification notice and never sends draft copy.
+    connection = None
+    if not campaign.sandbox_mode and campaign.email_connection_id:
+        connection = db.query(EmailConnection).filter_by(
+            id=campaign.email_connection_id, organization_id=org.id, status=ConnectionStatus.HEALTHY, revoked_at=None,
+        ).first()
+    smtp_verification = connection is not None and connection.provider == EmailProviderKind.BUSINESS_SMTP
+    if not campaign.sandbox_mode and not smtp_verification:
+        require_campaign_delivery_scope(version)
     landing_domain = None
     if campaign.landing_domain_id:
         landing_domain = db.query(OrganizationDomain).filter(
@@ -227,19 +247,14 @@ def create_campaign_run(
             OrganizationDomain.purpose == DomainPurpose.LANDING,
             OrganizationDomain.status == VerificationStatus.ACTIVE,
         ).first()
+        if smtp_verification and not landing_domain:
+            raise HTTPException(status_code=409, detail="The selected SMTP verification landing domain is no longer active")
     if not landing_domain:
         landing_domain = ensure_platform_landing_domain(db, org)
 
-    connection = None
     if not campaign.sandbox_mode:
         if not campaign.email_connection_id:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A healthy email connection is required")
-        connection = db.query(EmailConnection).filter(
-            EmailConnection.id == campaign.email_connection_id,
-            EmailConnection.organization_id == org.id,
-            EmailConnection.status == ConnectionStatus.HEALTHY,
-            EmailConnection.revoked_at.is_(None),
-        ).first()
         if not connection:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email connection is not healthy")
     recipient_domains = _active_domains(db, org.id, DomainPurpose.RECIPIENT)
@@ -265,6 +280,12 @@ def create_campaign_run(
     schedule = _utc(scheduled_for or campaign.schedule_at)
     now = datetime.now(timezone.utc)
     run_status = CampaignRunStatus.SCHEDULED if schedule and schedule > now else CampaignRunStatus.QUEUED
+    snapshot = _scenario_snapshot(version, scenario)
+    if smtp_verification:
+        snapshot.update(
+            subject=VERIFICATION_SUBJECT, body_copy=VERIFICATION_BODY, cta_text=VERIFICATION_CTA,
+            landing_page_copy=None, content_source="business_smtp_verification",
+        )
     run = CampaignRun(
         id=uuid.uuid4(),
         organization_id=org.id,
@@ -272,7 +293,7 @@ def create_campaign_run(
         created_by_user_id=actor.id,
         idempotency_key=clean_key,
         status=CampaignRunStatus.COMPLETED if campaign.sandbox_mode else run_status,
-        scenario_snapshot=_scenario_snapshot(version, scenario),
+        scenario_snapshot=snapshot,
         policy_snapshot=_policy_snapshot(policy),
         branding_snapshot=_branding_snapshot(branding, org),
         delivery_snapshot={
@@ -339,6 +360,8 @@ def create_campaign_run(
         suppression_code = None
         if employee.status != EmployeeStatus.ACTIVE:
             suppression_code = "employee_inactive"
+        elif smtp_verification and employee.consent_status != ConsentStatus.CONSENTED:
+            suppression_code = "employee_not_consented"
         elif policy.opt_out_respected and employee.consent_status in {
             ConsentStatus.OPTED_OUT,
             ConsentStatus.REDACTION_REQUESTED,
@@ -371,7 +394,14 @@ def create_campaign_run(
             idempotency_key=f"{run.id}:{employee.id}",
             preview_payload={
                 "schema_version": 2,
-                "subject": version.subject,
+                "subject": snapshot["subject"],
+                **({
+                    "provider": EmailProviderKind.BUSINESS_SMTP.value,
+                    "body_text": VERIFICATION_BODY,
+                    "cta_text": VERIFICATION_CTA,
+                    "sender_name": VERIFICATION_SENDER_NAME,
+                    "sender_email": connection.sender_email,
+                } if smtp_verification else {}),
                 "delivery_format": "remote_inline_qr" if campaign.channel == Channel.QR else "html_and_text",
                 "landing_hostname": landing_domain.hostname,
                 "suppression_code": suppression_code,
@@ -406,6 +436,7 @@ def create_campaign_run(
             hostname=landing_domain.hostname,
             channel=campaign.channel,
             token=landing_issued.value,
+            verified_https=smtp_verification,
         )
         if campaign.channel == Channel.QR:
             asset_issued = issue_public_token()
@@ -557,18 +588,28 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
     attempt = (
         db.query(DeliveryAttempt)
         .options(joinedload(DeliveryAttempt.campaign_run))
-        .filter(DeliveryAttempt.id == attempt_id)
-        .with_for_update(skip_locked=True)
+        .filter(DeliveryAttempt.id == uuid.UUID(str(attempt_id)))
+        .with_for_update(of=DeliveryAttempt, skip_locked=True)
         .first()
     )
-    if not attempt or attempt.status != DeliveryStatus.QUEUED or not attempt.campaign_run:
+    if not attempt or not attempt.campaign_run:
         return attempt
     run = attempt.campaign_run
+    now = datetime.now(timezone.utc)
+    if attempt.status == DeliveryStatus.PROCESSING and attempt.last_error_code == "smtp_submitting":
+        if attempt.next_attempt_at and _utc(attempt.next_attempt_at) <= now:
+            attempt.status = DeliveryStatus.UNKNOWN
+            attempt.last_error_code = "smtp_submission_unconfirmed"
+            attempt.last_error_detail = "The worker stopped before it recorded the SMTP server's response."
+            attempt.next_attempt_at = None
+            _refresh_run_counts(db, run)
+        return attempt
+    if attempt.status != DeliveryStatus.QUEUED:
+        return attempt
     if run.status in {CampaignRunStatus.PAUSED, CampaignRunStatus.CANCELLED, CampaignRunStatus.CANCELLING}:
         if run.status in {CampaignRunStatus.CANCELLED, CampaignRunStatus.CANCELLING}:
             attempt.status = DeliveryStatus.CANCELLED
         return attempt
-    now = datetime.now(timezone.utc)
     if _utc(attempt.next_attempt_at) and _utc(attempt.next_attempt_at) > now:
         return attempt
     if _utc(run.scheduled_for) and _utc(run.scheduled_for) > now:
@@ -581,7 +622,7 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
         return attempt
     connection_id = run.delivery_snapshot.get("email_connection_id")
     connection = db.query(EmailConnection).filter(
-        EmailConnection.id == connection_id,
+        EmailConnection.id == (uuid.UUID(connection_id) if connection_id else None),
         EmailConnection.organization_id == run.organization_id,
         EmailConnection.status == ConnectionStatus.HEALTHY,
         EmailConnection.revoked_at.is_(None),
@@ -608,16 +649,44 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
         attempt.last_error_code = "delivery_material_missing"
         _refresh_run_counts(db, run)
         return attempt
+    smtp_verification = connection.provider == EmailProviderKind.BUSINESS_SMTP
+    recipient = attempt.recipient_ciphertext or employee.email
+    if smtp_verification:
+        sender_domains = _active_domains(db, org.id, DomainPurpose.SENDER)
+        landing_domains = _active_domains(db, org.id, DomainPurpose.LANDING)
+        if (
+            connection.sender_email != run.delivery_snapshot["sender_email"]
+            or not any(row.hostname == connection.sender_email.rpartition("@")[2].casefold() for row in sender_domains)
+            or not any(row.hostname == landing_token.landing_hostname for row in landing_domains)
+            or landing_token.revoked_at is not None or (_utc(landing_token.expires_at) or now) <= now
+        ):
+            attempt.status = DeliveryStatus.FAILED
+            attempt.last_error_code = "verification_configuration_unavailable"
+            _refresh_run_counts(db, run)
+            return attempt
+        suppressed = db.query(DeliverySuppression.id).filter_by(
+            organization_id=org.id, email_hash=blind_index(recipient, namespace="employee-email"), active=True,
+        ).first()
+        if (
+            employee.status != EmployeeStatus.ACTIVE or employee.consent_status != ConsentStatus.CONSENTED
+            or employee.email.casefold() != recipient.casefold() or suppressed or org.suspended_at
+            or not _email_domain_allowed(recipient, _active_domains(db, org.id, DomainPurpose.RECIPIENT))
+        ):
+            attempt.status = DeliveryStatus.SUPPRESSED
+            attempt.last_error_code = "recipient_no_longer_eligible"
+            _refresh_run_counts(db, run)
+            return attempt
     landing_value = f"{landing_token.token_public_id}.{landing_token.token_secret_ciphertext}"
     landing_url = public_entry_url(
         hostname=landing_token.landing_hostname,
         channel=attempt.channel,
         token=landing_value,
+        verified_https=smtp_verification,
     )
     qr_asset = db.query(QrAssetToken).filter(QrAssetToken.landing_token_id == landing_token.id).first()
     qr_image_url = None
-    if qr_asset:
-        if not qr_asset.secret_ciphertext:
+    if attempt.channel == Channel.QR:
+        if not qr_asset or not qr_asset.secret_ciphertext:
             attempt.status = DeliveryStatus.FAILED
             attempt.last_error_code = "qr_asset_material_missing"
             _refresh_run_counts(db, run)
@@ -625,31 +694,41 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
         qr_image_url = public_qr_asset_url(
             hostname=landing_token.landing_hostname,
             token=f"{qr_asset.public_id}.{qr_asset.secret_ciphertext}",
+            verified_https=smtp_verification,
         )
-    rendered = render_campaign_email(
-        employee=employee,
-        organization=org,
-        branding_snapshot=run.branding_snapshot,
-        scenario_snapshot=run.scenario_snapshot,
-        landing_url=landing_url,
-        qr_image_url=qr_image_url,
-    )
-    envelope = EmailEnvelope(
-        recipient=attempt.recipient_ciphertext or employee.email,
-        sender_email=connection.sender_email,
-        sender_name=connection.sender_name,
-        subject=rendered.subject,
-        text_body=rendered.text_body,
-        html_body=rendered.html_body,
-        idempotency_key=attempt.idempotency_key or str(attempt.id),
-        headers={"X-BreachSim-Run-ID": str(run.id)},
-    )
+    if smtp_verification:
+        # SMTP has no idempotency key. Persist a claim before the network handoff.
+        # A delayed check resolves an abandoned claim without resending the email.
+        claimed = db.query(DeliveryAttempt).filter_by(id=attempt.id, status=DeliveryStatus.QUEUED).update(
+            {DeliveryAttempt.status: DeliveryStatus.PROCESSING}, synchronize_session=False,
+        )
+        if not claimed:
+            db.refresh(attempt)
+            return attempt
+        attempt.last_error_code = "smtp_submitting"
+        attempt.next_attempt_at = now + timedelta(minutes=10)
+        _schedule_deferred_attempt(db, attempt, run)
     attempt.status = DeliveryStatus.PROCESSING
     run.status = CampaignRunStatus.RUNNING
     run.started_at = run.started_at or now
+    if smtp_verification:
+        _refresh_run_counts(db, run)
+        db.commit()
     try:
-        result = provider_for_connection(connection).send(envelope)
+        if smtp_verification:
+            result = BusinessSmtpProvider(connection).send_verification(recipient, landing_url, qr_image_url)
+        else:
+            rendered = render_campaign_email(
+                employee=employee, organization=org, branding_snapshot=run.branding_snapshot,
+                scenario_snapshot=run.scenario_snapshot, landing_url=landing_url, qr_image_url=qr_image_url,
+            )
+            result = provider_for_connection(connection).send(EmailEnvelope(
+                recipient=recipient, sender_email=connection.sender_email, sender_name=connection.sender_name,
+                subject=rendered.subject, text_body=rendered.text_body, html_body=rendered.html_body,
+                idempotency_key=attempt.idempotency_key or str(attempt.id), headers={"X-BreachSim-Run-ID": str(run.id)},
+            ))
     except ProviderError as exc:
+        attempt.next_attempt_at = None
         attempt.retry_count += 1
         attempt.last_error_code = exc.code
         attempt.last_error_detail = str(exc)[:2000]
@@ -675,6 +754,7 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
         else:
             attempt.status = DeliveryStatus.FAILED
     else:
+        attempt.next_attempt_at = None
         attempt.status = DeliveryStatus.ACCEPTED
         attempt.provider_message_id = result.provider_message_id
         attempt.accepted_at = now
@@ -700,6 +780,10 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
 
 
 def _refresh_run_counts(db: Session, run: CampaignRun) -> None:
+    # Serialize count updates from workers processing different recipients in one run.
+    db.query(CampaignRun.id).filter_by(id=run.id).with_for_update().one()
+    # Sessions use autoflush=False. Include the transition just made by this worker.
+    db.flush()
     rows = dict(
         db.query(DeliveryAttempt.status, func.count(DeliveryAttempt.id))
         .filter(DeliveryAttempt.campaign_run_id == run.id)
@@ -714,7 +798,7 @@ def _refresh_run_counts(db: Session, run: CampaignRun) -> None:
     run.failed_count = rows.get(DeliveryStatus.FAILED, 0)
     run.unknown_count = rows.get(DeliveryStatus.UNKNOWN, 0)
     terminal = sum(count for state, count in rows.items() if state in TERMINAL_ATTEMPT_STATUSES)
-    if terminal >= run.target_count:
+    if terminal >= run.target_count and run.status != CampaignRunStatus.CANCELLED:
         run.status = CampaignRunStatus.COMPLETED
         run.completed_at = datetime.now(timezone.utc)
         campaign = db.query(Campaign).filter(Campaign.id == run.campaign_id).first()

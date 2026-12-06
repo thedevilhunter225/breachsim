@@ -12,12 +12,27 @@ import {
 } from "@/lib/client-api";
 import { hasAnyRole } from "@/lib/roles";
 
+const initialForm = {
+  name: "",
+  slug: "",
+  timezone: "UTC",
+  admin_email: "",
+  admin_name: "",
+  send_invite_email: false,
+};
+
+const inviteEmailMessages = {
+  sent: "The mail server accepted the administrator invitation.",
+  unavailable: "Invitation email is unavailable. Copy the link to share it with the administrator.",
+  failed: "Email delivery could not be confirmed. You can share the invitation link directly.",
+};
+
 export function PlatformOperationsConsole() {
   const { session } = useSession();
   const isPlatformOperator = hasAnyRole(session, ["platform_operator"]);
   const [organizations, setOrganizations] = useState<PlatformOrganization[]>([]);
-  const [form, setForm] = useState({ name: "", slug: "", timezone: "UTC", admin_email: "", admin_name: "" });
-  const [invite, setInvite] = useState<string | null>(null);
+  const [form, setForm] = useState(initialForm);
+  const [invite, setInvite] = useState<{ url: string; emailStatus: PlatformOrganization["invite_email_status"] } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -66,8 +81,11 @@ export function PlatformOperationsConsole() {
       {invite ? (
         <section className="rounded-xl border border-caution/30 bg-caution/8 p-5">
           <div className="text-xs font-bold uppercase tracking-[0.12em] text-caution">Administrator invitation · copy once</div>
-          <code className="mt-3 block break-all rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink">{invite}</code>
-          <button type="button" className="app-secondary-button mt-3" onClick={() => void navigator.clipboard.writeText(invite)}><Clipboard size={14} />Copy invitation link</button>
+          {invite.emailStatus && invite.emailStatus !== "not_requested" ? (
+            <p className="mt-2 text-sm text-ink" role="status">{inviteEmailMessages[invite.emailStatus]}</p>
+          ) : null}
+          <code className="mt-3 block break-all rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink">{invite.url}</code>
+          <button type="button" className="app-secondary-button mt-3" onClick={() => void navigator.clipboard.writeText(invite.url)}><Clipboard size={14} />Copy invitation link</button>
         </section>
       ) : null}
 
@@ -78,16 +96,26 @@ export function PlatformOperationsConsole() {
             event.preventDefault();
             void execute("create", async () => {
               const created = await createPlatformOrganization(session!.access_token, form);
-              setInvite(created.invite_url || created.invite_token || null);
-              setForm({ name: "", slug: "", timezone: "UTC", admin_email: "", admin_name: "" });
+              const url = created.invite_url || created.invite_token;
+              const emailStatus = created.invite_email_status ?? (form.send_invite_email ? "unavailable" : "not_requested");
+              setInvite(url ? { url, emailStatus } : null);
+              setForm(initialForm);
               await load();
             });
           }}>
-            <Field label="Organization" value={form.name} onChange={(value) => setForm({ ...form, name: value })} placeholder="Contoso Ltd" />
-            <Field label="Tenant slug" value={form.slug} onChange={(value) => setForm({ ...form, slug: value.toLowerCase().replace(/[^a-z0-9-]/g, "") })} placeholder="contoso" />
-            <Field label="Timezone" value={form.timezone} onChange={(value) => setForm({ ...form, timezone: value })} placeholder="Europe/London" />
-            <Field label="Administrator name" value={form.admin_name} onChange={(value) => setForm({ ...form, admin_name: value })} placeholder="Security Administrator" />
-            <Field label="Administrator email" value={form.admin_email} onChange={(value) => setForm({ ...form, admin_email: value })} placeholder="security@contoso.com" type="email" />
+            <Field label="Company name" value={form.name} onChange={(value) => setForm({ ...form, name: value })} />
+            <Field label="Workspace URL prefix" value={form.slug} onChange={(value) => setForm({ ...form, slug: value.toLowerCase().replace(/[^a-z0-9-]/g, "") })} placeholder="company-name" />
+            <Field label="Timezone" value={form.timezone} onChange={(value) => setForm({ ...form, timezone: value })} />
+            <Field label="Administrator name" value={form.admin_name} onChange={(value) => setForm({ ...form, admin_name: value })} />
+            <Field label="Administrator email" value={form.admin_email} onChange={(value) => setForm({ ...form, admin_email: value })} type="email" />
+            <label className="flex items-center gap-2 text-sm text-ink">
+              <input
+                type="checkbox"
+                checked={form.send_invite_email}
+                onChange={(event) => setForm({ ...form, send_invite_email: event.target.checked })}
+              />
+              Email invitation to the administrator
+            </label>
             <button className="app-primary-button w-full" disabled={busy === "create"}>{busy === "create" ? <Loader2 size={14} className="animate-spin" /> : <Building2 size={14} />}Provision customer</button>
           </form>
         </section>
@@ -115,6 +143,6 @@ export function PlatformOperationsConsole() {
   );
 }
 
-function Field({ label, value, onChange, placeholder, type = "text" }: { label: string; value: string; onChange: (value: string) => void; placeholder: string; type?: string }) {
+function Field({ label, value, onChange, placeholder, type = "text" }: { label: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string }) {
   return <label className="block"><span className="field-label">{label}</span><input className="field" value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} type={type} required /></label>;
 }

@@ -56,8 +56,10 @@ After the first apply:
 3. Wait for every managed certificate and Front Door route to become healthy. Alert on
    wildcard certificate validation/rotation failures.
 4. Run `alembic upgrade head` as a one-shot Container Apps job, then run
-   `python scripts/bootstrap_production.py`. Remove bootstrap passwords and TOTP secrets from
-   the deployment secret store immediately afterward.
+   `python scripts/bootstrap_production.py`. The first account uses the `BOOTSTRAP_ADMIN_*`
+   credentials and holds both the administrator and platform operator roles with MFA.
+   The `BOOTSTRAP_REVIEWER_*` credentials are optional. Remove bootstrap passwords and
+   TOTP secrets from the deployment secret store immediately afterward.
 5. Confirm `/health/ready`, operator MFA, cookie/CSRF behavior, and an authenticated evidence
    export before onboarding a customer.
 
@@ -76,6 +78,14 @@ Follow [customer onboarding](runbooks/customer-onboarding.md). Important externa
   In Launch setup, choose **Workspace authorization** to open the Admin Console and copy the
   non-secret OAuth client ID and exact scope returned by the platform. Domain-wide delegation
   is an Admin Console grant, so there is intentionally no Google OAuth callback endpoint.
+- Business SMTP requires egress from the API and delivery workers to the configured mail host
+  on TCP 587 with STARTTLS. Set `BUSINESS_SMTP_ALLOWED_HOSTS` on both services to enable
+  hosts beyond `smtp.hostinger.com`. Run the database migration before enabling the option.
+  Create the mailbox connection in Launch setup. An operator with Key Vault secret-write
+  permission stores the mailbox password under the displayed secret name (omit the `kv://`
+  prefix in Azure). The API and worker read the latest version at each SMTP login using
+  their existing managed identities. Rotate the mailbox password and vault value together.
+  On offboarding, revoke the connection in BreachSim and disable the secret in Key Vault.
 - Entra OIDC must use the exact customer tenant GUID issuer. Google identities must provide a
   verified email. Operators must already exist through invitation or SCIM; SSO never creates
   an administrator.

@@ -148,17 +148,21 @@ DEMO_DEPARTMENT_CODES = {code for _, code in DEPARTMENTS} | {"DDA591"}
 
 def seed_database(db: Session) -> None:
     roles = ensure_roles(db)
+    ensure_failure_reasons(db)
+    if not settings.bootstrap_demo_workspace:
+        db.commit()
+        return
     organization = ensure_organization(db)
     users = ensure_default_users(db, organization, roles)
-    ensure_failure_reasons(db)
     ensure_training_modules(db, organization)
     get_or_create_policy(db, organization.id)
     db.flush()
 
-    if settings.seed_demo_content:
-        ensure_demo_directory_data(db, organization, users)
-    else:
-        remove_legacy_demo_content(db, organization)
+    if settings.manage_demo_directory_on_startup:
+        if settings.seed_demo_content:
+            ensure_demo_directory_data(db, organization, users)
+        else:
+            remove_legacy_demo_content(db, organization)
 
     db.commit()
 

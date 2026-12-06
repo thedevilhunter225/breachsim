@@ -68,17 +68,18 @@ def build_dashboard(db: Session, organization_id) -> DashboardResponse:
     # ratio would exceed 100% and make the channels incomparable.
     risky_people: dict[str, set] = defaultdict(set)
     protective_people: dict[str, set] = defaultdict(set)
-    reached_people: dict[str, set] = defaultdict(set)
-    for event in db.query(EventLog).filter(EventLog.organization_id == organization_id).all():
-        if not event.employee_id:
-            continue
-        channel_key = event.channel.value if event.channel else "unknown"
-        if event.event_type == EventType.DELIVERED:
-            reached_people[channel_key].add(event.employee_id)
-        elif event.event_type in RISKY_EVENT_TYPES:
-            risky_people[channel_key].add(event.employee_id)
-        elif event.event_type in PROTECTIVE_EVENT_TYPES and event.event_type != EventType.TRAINING_COMPLETED:
-            protective_people[channel_key].add(event.employee_id)
+    sent_people: dict[str, set] = defaultdict(set)
+    attributions = db.query(EventLog.channel, EventLog.event_type, EventLog.employee_id).filter(
+        EventLog.organization_id == organization_id, EventLog.employee_id.is_not(None),
+    ).distinct()
+    for channel, event_type, employee_id in attributions:
+        channel_key = channel.value if channel else "unknown"
+        if event_type in {EventType.DELIVERED, EventType.PROVIDER_ACCEPTED}:
+            sent_people[channel_key].add(employee_id)
+        elif event_type in RISKY_EVENT_TYPES:
+            risky_people[channel_key].add(employee_id)
+        elif event_type in PROTECTIVE_EVENT_TYPES and event_type != EventType.TRAINING_COMPLETED:
+            protective_people[channel_key].add(employee_id)
 
     channel_performance = []
     for channel in [channel_enum.value for channel_enum in Channel]:
@@ -91,10 +92,12 @@ def build_dashboard(db: Session, organization_id) -> DashboardResponse:
             for event_type in PROTECTIVE_EVENT_TYPES
             if event_type != EventType.TRAINING_COMPLETED
         )
-        reached = len(reached_people.get(channel, set())) or delivered_count
-        failed_people = risky_people.get(channel, set())
+        failed_people = risky_people[channel]
         # Someone who both complied and resisted counts as a failure, not resilience.
-        resisted_people = protective_people.get(channel, set()) - failed_people
+        resisted_people = protective_people[channel] - failed_people
+        # A recorded response establishes participation even when the transport
+        # supplied no delivery receipt. Keep the delivered count receipt-only.
+        participants = len(sent_people[channel] | failed_people | resisted_people)
         channel_performance.append(
             {
                 "channel": channel,
@@ -103,8 +106,8 @@ def build_dashboard(db: Session, organization_id) -> DashboardResponse:
                 "risky_actions": risky,
                 "reports": protective,
                 "protective_actions": protective,
-                "failure_rate": round(len(failed_people) / reached * 100, 1) if reached else 0.0,
-                "resilience_rate": round(len(resisted_people) / reached * 100, 1) if reached else 0.0,
+                "failure_rate": round(len(failed_people) / participants * 100, 1) if participants else 0.0,
+                "resilience_rate": round(len(resisted_people) / participants * 100, 1) if participants else 0.0,
             }
         )
 

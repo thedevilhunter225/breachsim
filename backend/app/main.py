@@ -6,6 +6,8 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis import Redis
@@ -99,6 +101,17 @@ app = FastAPI(
     redoc_url="/redoc" if settings.api_docs_enabled else None,
     openapi_url="/openapi.json" if settings.api_docs_enabled else None,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.scope.get("endpoint") is enterprise.create_email_connection:
+        # An error for a missing field can contain the entire submitted object,
+        # including the mailbox secret. Return diagnostics without input values.
+        return JSONResponse(status_code=422, content={
+            "detail": [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()],
+        })
+    return await request_validation_exception_handler(request, exc)
 
 app.add_middleware(
     CORSMiddleware,

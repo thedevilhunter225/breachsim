@@ -60,18 +60,18 @@ class RuleBasedLLMProvider:
         if prompt.channel == Channel.EMAIL:
             subject = _email_subject(prompt)
             body = _email_body(prompt)
-            cta = "clickhere"
+            cta = _default_cta(prompt.channel, prompt.theme)
             landing = (
                 f"Security awareness result page for a {prompt.theme} email simulation. "
                 "Do not enter or reuse a real password. This page records only interaction events for training."
             )
         elif prompt.channel == Channel.SMS:
-            subject = f"{prompt.theme.title()} notification"
+            subject = _email_subject(prompt)
             body = (
-                f"{prompt.department_name}: {prompt.theme} needs review for your {prompt.role_title} queue. "
-                "Open the secure review link to confirm the item status."
+                f"{prompt.department_name}: {prompt.theme} is waiting on your queue. "
+                f"Open the link to confirm the reference {_workflow_reference(prompt)}."
             )
-            cta = "clickhere"
+            cta = _default_cta(prompt.channel, prompt.theme)
             landing = (
                 f"Security awareness result page for a {prompt.theme} SMS simulation. "
                 "Do not enter or reuse a real password. This page records only interaction events for training."
@@ -79,7 +79,7 @@ class RuleBasedLLMProvider:
         elif prompt.channel == Channel.QR:
             subject = _qr_subject(prompt)
             body = _qr_body(prompt)
-            cta = "Scan to open"
+            cta = _default_cta(prompt.channel, prompt.theme)
             landing = (
                 f"Security awareness result page for a {prompt.theme} QR simulation. "
                 "No real credentials are stored. The system records scan and response behavior for training."
@@ -88,9 +88,9 @@ class RuleBasedLLMProvider:
             persona = prompt.resolved_persona()
             subject = f"Inbound call: {_compose_subject(prompt.theme, 'confirmation')}"
             body = (
-                f"A caller presenting as {persona.display_name} from {prompt.department_name} operations "
-                f"asks {prompt.employee_name} to confirm and action a {prompt.theme} item before a batch "
-                "cut-off, without any verifiable reference the employee can check independently."
+                f"Hi, it's {persona.display_name} from {prompt.department_name}. I'm calling about the "
+                f"{prompt.theme} item on your queue. The batch closes in twenty minutes and I need the "
+                "figures confirmed over the phone so I can push it through. Can you stay with me?"
             )
             cta = "Answer call"
             landing = (
@@ -101,9 +101,9 @@ class RuleBasedLLMProvider:
             persona = prompt.resolved_persona()
             subject = f"{persona.display_name}: urgent {_compose_subject(prompt.theme, 'request')}"
             body = (
-                f"A simulated {persona.modality.value.replace('_', ' ')} presenting as {persona.display_name} "
-                f"({persona.role_title}) asks {prompt.employee_name} to approve a {prompt.theme} item quietly "
-                "and immediately, testing whether the employee verifies through an independent channel."
+                f"Quick one before you log off - it's {persona.display_name}. The {prompt.theme} has to go out "
+                "today and I can't get to it, so approve it on my say-so and we can tidy the paperwork later. "
+                "No need to put anything in writing."
             )
             cta = "Open message"
             landing = (
@@ -363,40 +363,132 @@ def build_channel_payload(
     return {}
 
 
+_DIFFICULTY_INDEX = {DifficultyLevel.LOW: 0, DifficultyLevel.MEDIUM: 1, DifficultyLevel.HIGH: 2}
+
+#: One subject per theme, escalating with difficulty the way a real lure does.
+_THEME_SUBJECTS = {
+    "invoice/payment approval": (
+        "Invoice INV-2291 for review",
+        "Invoice INV-2291 waiting for your approval",
+        "Payment approval needed before the 4pm run",
+    ),
+    "policy update": (
+        "Updated policy for your team",
+        "Acknowledgement needed: updated policy",
+        "Policy acknowledgement closes today",
+    ),
+    "leave request": (
+        "Leave request awaiting approval",
+        "Leave request: decision needed",
+        "Leave request expires today",
+    ),
+    "password reset": (
+        "Password reset requested",
+        "Your password expires this week",
+        "Password expires in 2 hours",
+    ),
+    "mfa notice": (
+        "New sign-in confirmation",
+        "Confirm the new device on your account",
+        "Sign-in held pending your confirmation",
+    ),
+    "client contract": (
+        "Contract for your review",
+        "Contract revision ready for sign-off",
+        "Contract sign-off due today",
+    ),
+    "quote request": (
+        "Quote request from a supplier",
+        "Quote needed for the new supplier",
+        "Urgent: quote request still open",
+    ),
+    "document review": (
+        "Document shared with you",
+        "Review requested: shared document",
+        "Document review closes today",
+    ),
+    "qr verification": (
+        "Scan to confirm your details",
+        "Details confirmation required",
+        "Confirm your details before Friday",
+    ),
+    "vendor payment release": (
+        "Vendor payment release",
+        "Release pending: vendor payment",
+        "Vendor payment held - release today",
+    ),
+    "executive approval request": (
+        "Approval needed from you",
+        "Quick approval requested",
+        "Executive approval needed today",
+    ),
+}
+
+
 def _email_subject(prompt: ScenarioPrompt) -> str:
+    variants = _THEME_SUBJECTS.get(prompt.theme)
+    if variants:
+        return variants[_DIFFICULTY_INDEX[prompt.difficulty_level]]
     theme = _title_case(prompt.theme)
-    if prompt.difficulty_level == DifficultyLevel.HIGH:
-        return f"{theme}: pending in {prompt.department_name} queue"
-    if prompt.difficulty_level == DifficultyLevel.MEDIUM:
-        return f"{theme}: review requested"
-    return f"{theme}: workflow item available"
+    return {
+        DifficultyLevel.LOW: f"{theme} for review",
+        DifficultyLevel.MEDIUM: f"{theme} needs your approval",
+        DifficultyLevel.HIGH: f"{theme} needs approval today",
+    }[prompt.difficulty_level]
+
+
+_THEME_NOUN = {
+    "invoice/payment approval": "invoice",
+    "policy update": "policy update",
+    "leave request": "leave request",
+    "password reset": "password reset request",
+    "mfa notice": "sign-in",
+    "client contract": "contract revision",
+    "quote request": "quote request",
+    "document review": "document",
+    "qr verification": "details check",
+    "vendor payment release": "vendor payment",
+    "executive approval request": "approval request",
+}
+
+
+def _theme_noun(theme: str) -> str:
+    return _THEME_NOUN.get(theme, theme)
 
 
 def _email_body(prompt: ScenarioPrompt) -> str:
-    deadline = "today's approval batch" if prompt.difficulty_level == DifficultyLevel.HIGH else "the next workflow update"
-    article = _indefinite_article(prompt.theme)
+    deadline = (
+        "the 4pm cut-off"
+        if prompt.difficulty_level == DifficultyLevel.HIGH
+        else "the next approval batch"
+    )
+    noun = _theme_noun(prompt.theme)
+    article = _indefinite_article(noun)
     return (
-        f"Hi {prompt.employee_name},\n\n"
-        f"{article} {prompt.theme} item is waiting in the {prompt.department_name} workflow queue. "
-        f"Please review the summary before {deadline} closes.\n\n"
-        f"Request owner: {prompt.department_name} Operations\n"
-        f"Assigned queue: {prompt.role_title}\n"
+        "Hi {{first_name}},\n\n"
+        f"{article} {noun} came in for your queue this morning and is still sitting with you. "
+        f"Can you take a look before {deadline}? If it slips again it will roll into next week's batch.\n\n"
         f"Reference: {_workflow_reference(prompt)}\n\n"
-        "Use the link below to open the workflow item and confirm whether it should move forward."
+        "Thanks,\n"
+        f"{prompt.department_name} Operations"
     )
 
 
 def _qr_subject(prompt: ScenarioPrompt) -> str:
-    if prompt.difficulty_level == DifficultyLevel.HIGH:
-        return f"{prompt.department_name} workflow check"
-    return f"{_title_case(prompt.theme)} review"
+    variants = _THEME_SUBJECTS.get(prompt.theme)
+    if variants:
+        return variants[_DIFFICULTY_INDEX[prompt.difficulty_level]]
+    return f"{_title_case(prompt.theme)} - scan to open"
 
 
 def _qr_body(prompt: ScenarioPrompt) -> str:
     return (
-        f"Scan to open the current {_title_case(prompt.theme)} request for the {prompt.department_name} queue.\n\n"
-        f"Reference: {_workflow_reference(prompt)}\n"
-        "Authorized access: employees only"
+        "Hi {{first_name}},\n\n"
+        f"Scan the code below to open the {_theme_noun(prompt.theme)} record for the {prompt.department_name} queue. "
+        "It is easier from a phone than typing the reference in.\n\n"
+        f"Reference: {_workflow_reference(prompt)}\n\n"
+        "Thanks,\n"
+        f"{prompt.department_name} Operations"
     )
 
 
@@ -476,12 +568,17 @@ def _build_together_instructions(schema: dict) -> str:
         "unchanged so the backend can personalize the approved result locally. Never invent a person's name, "
         "email address, phone number, employee identifier, or company name.\n"
         "Do not reference external brands, law enforcement, hospitals, threats, harassment, or real credential capture.\n"
-        "Keep the initial email, SMS, or QR email realistic and business-like. Do not call the initial lure a demo or training message.\n"
+        "Write the lure as a message a colleague would actually receive. Open an email or QR email with a short "
+        "greeting such as 'Hi {{first_name}},' and close with a one-line sign-off naming the sending team, for "
+        "example {{department}} Operations. Never announce that it is a demo or training message.\n"
+        "Escalate by difficulty: low is calm and routine, medium adds a deadline, high adds named authority and "
+        "mild pressure plus one detail that is easy to miss.\n"
         "Use platform-owned review/verification language, not real external brand impersonation.\n"
         "Keep email subjects under 80 characters and email bodies under 120 words. Do not claim an attachment, "
         "download, external document, or mandatory account update: no file is attached.\n"
-        "For email and SMS, use cta_text exactly as clickhere unless the channel is QR or vishing. "
-        "Never include the literal marker clickhere inside body_copy; the backend adds the action separately.\n"
+        "cta_text is the button label: two to four imperative words that fit the theme, for example "
+        "'Review invoice'. Never return the marker clickhere and never repeat the label inside body_copy; the "
+        "backend appends the action itself.\n"
         "Do not put the tracking URL in body_copy; the delivery service injects the unique link.\n"
         "The landing_page_copy must disclose that this is security awareness training and must say not to enter or reuse real credentials.\n"
         "For the vishing channel, body_copy is what the caller says to establish the pretext, and "
@@ -629,13 +726,13 @@ def _normalize_llm_result(result: dict, prompt: ScenarioPrompt, *, provider_name
         raise LLMProviderError("Generated email referred to a file that the platform does not send")
     if prompt.channel in {Channel.EMAIL, Channel.SMS}:
         body_copy = re.sub(r"\bclickhere\b", "use the secure link below", body_copy, flags=re.IGNORECASE)
-    cta_text = _clean_generated_copy(str(result.get("cta_text") or _default_cta(prompt.channel)).strip(), prompt)
+    cta_text = _clean_generated_copy(str(result.get("cta_text") or "").strip(), prompt)
     landing_page_copy = _clean_generated_copy(str(result.get("landing_page_copy") or "").strip(), prompt)
     landing_page_copy = _normalize_landing_copy(landing_page_copy, prompt)
-    if prompt.channel in {Channel.EMAIL, Channel.SMS}:
-        cta_text = "clickhere"
-    if prompt.channel == Channel.QR:
-        cta_text = "Scan to open"
+    if prompt.channel in {Channel.EMAIL, Channel.SMS} and cta_text.strip().lower() == "clickhere":
+        cta_text = _default_cta(prompt.channel, prompt.theme)
+    if prompt.channel == Channel.QR and cta_text.strip().lower() in {"", "clickhere", "scanqr", "scan qr"}:
+        cta_text = _default_cta(prompt.channel, prompt.theme)
     if prompt.channel == Channel.VISHING:
         cta_text = "Answer call"
     if prompt.channel == Channel.DEEPFAKE:
@@ -693,16 +790,33 @@ def _normalize_llm_result(result: dict, prompt: ScenarioPrompt, *, provider_name
     }
 
 
-def _default_cta(channel: Channel) -> str:
+_THEME_CTA = {
+    "invoice/payment approval": "Review invoice",
+    "policy update": "Read policy",
+    "leave request": "Open request",
+    "password reset": "Reset password",
+    "mfa notice": "Confirm sign-in",
+    "client contract": "Review contract",
+    "quote request": "Open quote",
+    "document review": "Open document",
+    "qr verification": "Confirm details",
+    "vendor payment release": "Release payment",
+    "executive approval request": "Approve request",
+}
+
+
+def _default_cta(channel: Channel, theme: str | None = None) -> str:
+    if theme and theme in _THEME_CTA:
+        return _THEME_CTA[theme]
     if channel == Channel.SMS:
-        return "Open Message"
+        return "Open message"
     if channel == Channel.QR:
-        return "Scan QR"
+        return "Scan to open"
     if channel == Channel.VISHING:
         return "Answer call"
     if channel == Channel.DEEPFAKE:
         return "Open message"
-    return "Review Securely"
+    return "Review securely"
 
 
 def _normalize_landing_copy(value: str, prompt: ScenarioPrompt) -> str:

@@ -74,7 +74,6 @@ export const demoPolicy = {
   maximum_frequency_per_employee: 2,
   working_hours_start: 9,
   working_hours_end: 18,
-  second_approval_required: true,
   opt_out_respected: true,
   prohibited_topics: ["health emergency deception", "law enforcement impersonation", "real credential capture"],
 };
@@ -82,7 +81,7 @@ export const demoPolicy = {
 export const demoScenarios = [
   {
     id: "scenario-1",
-    title: "Invoice/Payment Approval: review requested",
+    title: "Invoice INV-2291 waiting for approval",
     channel: "email",
     theme: "invoice/payment approval",
     difficulty_level: "medium",
@@ -90,10 +89,10 @@ export const demoScenarios = [
     detected_persuasion_triggers: ["authority", "role-relevance"],
     policy_validation: { passed: true, warnings: ["Content includes explicit training labeling."] },
     latest_version: {
-      subject: "Invoice/Payment Approval: review requested",
-      body_copy: "Hello Amina, this internal training simulation references a finance workflow approval. Pause, inspect the request, and use the safe review path only.",
-      cta_text: "Review Securely",
-      landing_page_copy: "Training simulation only. No real credentials are stored.",
+      subject: "Invoice INV-2291 waiting for your approval",
+      body_copy: "Hi Amina,\n\nAn invoice came in for your queue this morning and is still sitting with you. Can you take a look before the 4pm run? If it slips again it will roll into next week's batch.\n\nReference: FIN-INPAAP-32\n\nThanks,\nFinance Operations",
+      cta_text: "Review invoice",
+      landing_page_copy: "This page is part of a security awareness exercise. No real credentials are stored.",
       rationale_metadata: { theme: "invoice/payment approval", channel: "email" },
       detected_persuasion_triggers: ["authority", "role-relevance"],
       difficulty_score: 52,
@@ -130,9 +129,9 @@ export const demoDeliveryAttempts = [
     status: "sandboxed",
     sandbox_mode: true,
     preview_payload: {
-      subject: "Invoice/Payment Approval: review requested",
+      subject: "Invoice INV-2291 waiting for your approval",
       preview_url: "/training/demo-token",
-      cta_text: "Review Securely"
+      cta_text: "Review invoice"
     }
   }
 ];

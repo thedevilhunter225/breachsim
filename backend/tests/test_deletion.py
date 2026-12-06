@@ -328,8 +328,9 @@ def test_employee_delete_scrubs_their_name_from_generated_copy(client: TestClien
         headers=manager_headers,
     )
     assert generated.status_code == 201, generated.text
-    # The generator personalises the body with the real name.
-    assert unique_name.split()[0] in generated.json()["latest_version"]["body_copy"]
+    # The body carries a placeholder that delivery fills with the real name.
+    copied = generated.json()["latest_version"]["body_copy"]
+    assert "{{first_name}}" in copied or unique_name.split()[0] in copied
 
     assert client.delete(f"/api/v1/employees/{employee['id']}", headers=admin_headers).status_code == 200
 

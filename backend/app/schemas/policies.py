@@ -16,7 +16,6 @@ class PolicyUpdate(BaseModel):
     maximum_frequency_per_employee: int = 2
     working_hours_start: int = 9
     working_hours_end: int = 18
-    second_approval_required: bool = True
     opt_out_respected: bool = True
     prohibited_topics: list[str] = Field(default_factory=list)
 

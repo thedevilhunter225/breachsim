@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from html import escape
 
@@ -13,6 +14,14 @@ class RenderedEmail:
 
 #: The generator's internal marker for "the platform adds the link here".
 CTA_MARKER = "clickhere"
+
+#: Bodies written in an inbox voice open with their own greeting; the renderer
+#: only adds one when the copy does not.
+_GREETING = re.compile(r"\s*(?:hi|hello|dear)\s+[^\s,]+\s*[,!]", re.IGNORECASE)
+
+
+def greets_recipient(body: str) -> bool:
+    return bool(_GREETING.match(body))
 
 
 def display_cta_text(value: str | None, default: str = "Review securely") -> str:
@@ -54,6 +63,8 @@ def render_campaign_email(
     )
     first_name = employee.full_name.split()[0] if employee.full_name.split() else "Colleague"
 
+    greeting_html = "" if greets_recipient(body) else f'<p style="margin:0 0 22px;">Dear {escape(first_name)},</p>'
+    greeting_text = "" if greets_recipient(body) else f"Dear {first_name},\n\n"
     primary = branding_snapshot.get("primary_color", "#173B73")
     accent = branding_snapshot.get("accent_color", "#175CD3")
     sender_name = branding_snapshot.get("sender_name") or organization.name
@@ -97,7 +108,7 @@ def render_campaign_email(
             <h1 style="margin:10px 0 0;font-size:25px;line-height:34px;color:{primary};">{escape(subject)}</h1>
           </td></tr>
           <tr><td style="padding:30px 38px 36px;font-size:16px;line-height:25px;">
-            <p style="margin:0 0 22px;">Dear {escape(first_name)},</p>
+            {greeting_html}
             <p style="margin:0 0 24px;">{escape(body).replace(chr(10), '<br>')}</p>
             {action_html}
             <p style="margin:24px 0 0;font-size:13px;line-height:20px;color:#667085;">
@@ -113,5 +124,5 @@ def render_campaign_email(
     </table>
   </body>
 </html>"""
-    text = f"Dear {first_name},\n\n{body}\n\n{text_action}\n\nFallback link: {landing_url}\n\n{legal_footer}"
+    text = f"{greeting_text}{body}\n\n{text_action}\n\nFallback link: {landing_url}\n\n{legal_footer}"
     return RenderedEmail(subject=subject, text_body=text, html_body=html)

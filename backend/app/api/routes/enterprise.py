@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import is_platform_operator, require_roles
-from app.core.config import settings
+from app.core.config import is_production_environment, settings
 from app.core.crypto import blind_index
 from app.core.security import create_access_token, decode_access_token
 from app.db.session import get_db
@@ -41,6 +41,7 @@ from app.schemas.enterprise import (
     DomainVerificationRequest,
     EmailConnectionCreate,
     EmailConnectionRead,
+    EmailConnectionSetupOptions,
     EmailConnectionTestRead,
     GoogleDomainWideDelegationRead,
     OrganizationBrandingRead,
@@ -54,6 +55,12 @@ from app.schemas.enterprise import (
 from app.services.audit import audit_log
 from app.services.domains import create_custom_domain, ensure_platform_landing_domain, verify_custom_domain
 from app.services.email_providers import EmailEnvelope, ProviderError, provider_for_connection
+from app.services.email_providers.business_smtp import (
+    VERIFICATION_SENDER_NAME,
+    BusinessSmtpProvider,
+    allowed_smtp_host,
+    smtp_secret_ref,
+)
 from app.services.public_tokens import hash_token_secret
 from app.services.secret_store import SecretStoreError, secret_store
 
@@ -313,12 +320,23 @@ def list_email_connections(
     )
 
 
+@router.get("/email-connections/setup-options", response_model=EmailConnectionSetupOptions)
+def email_connection_setup_options(user=Depends(require_roles(UserRole.ADMIN, UserRole.CAMPAIGN_MANAGER))):
+    return EmailConnectionSetupOptions(
+        business_smtp_credential_mode="key_vault" if is_production_environment(settings.environment) else "encrypted_password",
+    )
+
+
 @router.post("/email-connections", response_model=EmailConnectionRead, status_code=status.HTTP_201_CREATED)
 def create_email_connection(
     payload: EmailConnectionCreate,
     db: Annotated[Session, Depends(get_db)],
     user=Depends(require_roles(UserRole.ADMIN)),
 ):
+    if payload.provider == EmailProviderKind.SMTP_LAB:
+        raise HTTPException(status_code=422, detail="Use the inbox test settings for the lab SMTP provider")
+    if payload.provider != EmailProviderKind.BUSINESS_SMTP and (payload.smtp_host is not None or payload.smtp_password is not None):
+        raise HTTPException(status_code=422, detail="SMTP credentials apply only to business SMTP connections")
     if payload.provider == EmailProviderKind.MICROSOFT_GRAPH and not payload.customer_tenant_id:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Microsoft tenant ID is required")
     if payload.provider == EmailProviderKind.MICROSOFT_GRAPH:
@@ -340,23 +358,46 @@ def create_email_connection(
             detail="Google delegated subject must match the configured sender mailbox",
         )
 
-    scopes = (
-        ["https://graph.microsoft.com/.default"]
-        if payload.provider == EmailProviderKind.MICROSOFT_GRAPH
-        else ["https://www.googleapis.com/auth/gmail.send"]
-    )
-    secret_ref = (
-        settings.microsoft_graph_client_secret_ref
-        if payload.provider == EmailProviderKind.MICROSOFT_GRAPH
-        else settings.google_service_account_secret_ref
-    )
-    connection = EmailConnection(
-        organization_id=user.organization_id,
-        credential_secret_ref=secret_ref,
-        scopes=scopes,
-        status=ConnectionStatus.PENDING,
-        **payload.model_dump(mode="python"),
-    )
+    data = payload.model_dump(mode="python", exclude={"smtp_host", "smtp_password"})
+    if payload.provider == EmailProviderKind.BUSINESS_SMTP:
+        host = (payload.smtp_host or "").strip().casefold()
+        password = payload.smtp_password.get_secret_value() if payload.smtp_password is not None else None
+        if not allowed_smtp_host(host):
+            raise HTTPException(status_code=422, detail="Choose an SMTP host enabled by the platform operator")
+        if is_production_environment(settings.environment):
+            if password is not None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Create the connection without a password. Put the mailbox credential in the Key Vault secret shown afterwards.",
+                )
+        elif not password or len(password) > 1024 or any(c in password for c in "\r\n\0"):
+            raise HTTPException(status_code=422, detail="Enter a valid SMTP mailbox password")
+        if payload.delegated_subject or payload.customer_tenant_id:
+            raise HTTPException(status_code=422, detail="Use the sender mailbox as the SMTP login")
+        data.update(
+            smtp_host=host, smtp_password=password, sender_email=str(payload.sender_email).casefold(),
+            sender_name=VERIFICATION_SENDER_NAME, scopes=[],
+        )
+    elif payload.provider == EmailProviderKind.MICROSOFT_GRAPH:
+        data.update(credential_secret_ref=settings.microsoft_graph_client_secret_ref, scopes=["https://graph.microsoft.com/.default"])
+    else:
+        data.update(credential_secret_ref=settings.google_service_account_secret_ref, scopes=["https://www.googleapis.com/auth/gmail.send"])
+
+    connection = None
+    if payload.provider == EmailProviderKind.BUSINESS_SMTP:
+        connection = db.query(EmailConnection).filter_by(
+            organization_id=user.organization_id, provider=payload.provider,
+            sender_email=data["sender_email"], status=ConnectionStatus.REVOKED,
+        ).with_for_update().first()
+    reconnecting = connection is not None
+    if connection is None:
+        connection = EmailConnection(organization_id=user.organization_id, status=ConnectionStatus.PENDING, **data)
+    else:
+        for key, value in data.items():
+            setattr(connection, key, value)
+        connection.status = ConnectionStatus.PENDING
+        connection.revoked_at = connection.authorized_at = connection.last_health_check_at = None
+        connection.last_error = None
     db.add(connection)
     try:
         db.flush()
@@ -366,12 +407,15 @@ def create_email_connection(
             status_code=status.HTTP_409_CONFLICT,
             detail="This provider and sender mailbox are already configured",
         ) from exc
-    connection.reconciliation_secret_ref = f"kv://email-reconciliation-{connection.id.hex}"
+    if payload.provider != EmailProviderKind.BUSINESS_SMTP:
+        connection.reconciliation_secret_ref = f"kv://email-reconciliation-{connection.id.hex}"
+    else:
+        connection.credential_secret_ref = smtp_secret_ref(connection.id) if is_production_environment(settings.environment) else None
     audit_log(
         db,
         organization_id=user.organization_id,
         user_id=user.id,
-        action="email_connection.create",
+        action="email_connection.reconnect" if reconnecting else "email_connection.create",
         resource_type="email_connection",
         resource_id=str(connection.id),
         details={"provider": connection.provider.value, "sender_email": connection.sender_email},
@@ -381,11 +425,12 @@ def create_email_connection(
     return connection
 
 
-def _tenant_connection(db: Session, connection_id: uuid.UUID, organization_id) -> EmailConnection:
-    connection = db.query(EmailConnection).filter(
+def _tenant_connection(db: Session, connection_id: uuid.UUID, organization_id, *, lock: bool = False) -> EmailConnection:
+    query = db.query(EmailConnection).filter(
         EmailConnection.id == connection_id,
         EmailConnection.organization_id == organization_id,
-    ).first()
+    )
+    connection = (query.with_for_update() if lock else query).first()
     if not connection:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Email connection not found")
     return connection
@@ -614,7 +659,10 @@ def _connection_readiness(db: Session, connection: EmailConnection) -> tuple[boo
     ).first() is not None
     spf = any(value.casefold().startswith("v=spf1") for value in _dns_txt(sender_domain))
     dmarc = any(value.casefold().startswith("v=dmarc1") for value in _dns_txt(f"_dmarc.{sender_domain}"))
-    selectors = ["selector1", "selector2"] if connection.provider == EmailProviderKind.MICROSOFT_GRAPH else ["google"]
+    if connection.provider == EmailProviderKind.BUSINESS_SMTP:
+        selectors = ["hostingermail-a", "hostingermail-b", "hostingermail-c"] if connection.smtp_host == "smtp.hostinger.com" else ["default"]
+    else:
+        selectors = ["selector1", "selector2"] if connection.provider == EmailProviderKind.MICROSOFT_GRAPH else ["google"]
     dkim = any(_dns_txt(f"{selector}._domainkey.{sender_domain}") for selector in selectors)
     return verified, spf, dmarc, dkim
 
@@ -625,7 +673,9 @@ def check_email_connection(
     db: Annotated[Session, Depends(get_db)],
     user=Depends(require_roles(UserRole.ADMIN)),
 ):
-    connection = _tenant_connection(db, connection_id, user.organization_id)
+    connection = _tenant_connection(db, connection_id, user.organization_id, lock=True)
+    if connection.provider == EmailProviderKind.BUSINESS_SMTP and connection.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="Reconnect the revoked SMTP mailbox before checking its health")
     provider_authorized = False
     try:
         provider_for_connection(connection).health_check()
@@ -657,7 +707,9 @@ def send_email_connection_test(
     db: Annotated[Session, Depends(get_db)],
     user=Depends(require_roles(UserRole.ADMIN)),
 ):
-    connection = _tenant_connection(db, connection_id, user.organization_id)
+    connection = _tenant_connection(db, connection_id, user.organization_id, lock=True)
+    if connection.provider == EmailProviderKind.BUSINESS_SMTP and connection.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="Reconnect the revoked SMTP mailbox before sending a test")
     verified, spf, dmarc, dkim = _connection_readiness(db, connection)
     if not verified:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Sender domain must be verified before test send")
@@ -674,14 +726,24 @@ def send_email_connection_test(
         idempotency_key=f"connection-test:{connection.id}:{secrets.token_urlsafe(8)}",
     )
     try:
-        result = provider_for_connection(connection).send(envelope)
+        if connection.provider == EmailProviderKind.BUSINESS_SMTP:
+            result = BusinessSmtpProvider(connection).send_verification(connection.sender_email)
+        else:
+            result = provider_for_connection(connection).send(envelope)
     except (ProviderError, ValueError) as exc:
         connection.status = ConnectionStatus.DEGRADED
         connection.last_error = str(exc)[:2000]
         db.commit()
+        if isinstance(exc, ProviderError) and exc.outcome_unknown:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Provider acceptance is unknown. Check the test mailbox before sending another message.",
+            ) from exc
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Provider rejected the test message") from exc
     connection.status = ConnectionStatus.HEALTHY
     connection.last_health_check_at = datetime.now(timezone.utc)
+    if connection.provider == EmailProviderKind.BUSINESS_SMTP:
+        connection.authorized_at = connection.authorized_at or connection.last_health_check_at
     connection.last_error = None
     db.commit()
     db.refresh(connection)
@@ -702,13 +764,11 @@ def revoke_email_connection(
     db: Annotated[Session, Depends(get_db)],
     user=Depends(require_roles(UserRole.ADMIN)),
 ):
-    connection = (
-        db.query(EmailConnection)
-        .filter(EmailConnection.id == connection_id, EmailConnection.organization_id == user.organization_id)
-        .first()
-    )
-    if not connection:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Email connection not found")
+    connection = _tenant_connection(db, connection_id, user.organization_id, lock=True)
+    if connection.provider == EmailProviderKind.BUSINESS_SMTP:
+        connection.smtp_password = None
+        connection.credential_secret_ref = None
+        connection.authorized_at = None
     connection.status = ConnectionStatus.REVOKED
     connection.revoked_at = datetime.now(timezone.utc)
     audit_log(

@@ -11,6 +11,17 @@
      scoped to only that mailbox.
    - Google: domain-wide delegated service account restricted to `gmail.send`, with the
      delegated subject equal to the sender mailbox.
+   - For Business SMTP, choose **Settings → Launch setup → Business SMTP**. Enter the mailbox
+     address and SMTP hostname, then create the connection. In production, give the displayed
+     Key Vault secret name to the platform operator, who provisions the mailbox password there.
+     For local installations, enter the password in the setup form for encrypted storage.
+     Hostinger uses `smtp.hostinger.com` with STARTTLS on port 587. Operators can enable
+     other SMTP hostnames with `BUSINESS_SMTP_ALLOWED_HOSTS`.
+     Run the health check, then select the healthy connection and an active landing domain when creating
+     an Email or QR campaign. This option sends BreachSim's standard labeled verification message
+     to consenting employees on verified recipient domains. Open the received link or QR destination
+     and refresh **People → Risk profile** to verify attribution. In **Launch setup**, the connection's
+     test button checks mail transport alone.
 
    For a Google Workspace pilot, the customer administrator must own the Workspace domain
    and provision a dedicated sender mailbox. A platform operator stores the Google service

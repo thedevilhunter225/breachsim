@@ -24,6 +24,7 @@ services:
       SECRET_KEY: ${BACKEND_SECRET_KEY:-change-me-in-production}
       ENCRYPTION_KEY: ${BACKEND_ENCRYPTION_KEY:-}
       FRONTEND_BASE_URL: ${BACKEND_FRONTEND_BASE_URL:-http://localhost:3000}
+      BUSINESS_SMTP_ALLOWED_HOSTS: ${BUSINESS_SMTP_ALLOWED_HOSTS-smtp.hostinger.com}
       AI_PROVIDER: ${AI_PROVIDER:-rule_based}
       TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
       TOGETHER_MODEL: ${TOGETHER_MODEL:-openai/gpt-oss-120b}
@@ -50,6 +51,7 @@ services:
       SECRET_KEY: ${BACKEND_SECRET_KEY:-change-me-in-production}
       ENCRYPTION_KEY: ${BACKEND_ENCRYPTION_KEY:-}
       FRONTEND_BASE_URL: ${BACKEND_FRONTEND_BASE_URL:-http://localhost:3000}
+      BUSINESS_SMTP_ALLOWED_HOSTS: ${BUSINESS_SMTP_ALLOWED_HOSTS-smtp.hostinger.com}
       AI_PROVIDER: ${AI_PROVIDER:-rule_based}
       TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
       TOGETHER_MODEL: ${TOGETHER_MODEL:-openai/gpt-oss-120b}

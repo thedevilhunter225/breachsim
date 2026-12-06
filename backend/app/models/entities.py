@@ -156,6 +156,8 @@ class EmailConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     credential_secret_ref: Mapped[str | None] = mapped_column(String(1024))
     reconciliation_secret_ref: Mapped[str | None] = mapped_column(String(1024))
     delegated_subject: Mapped[str | None] = mapped_column(String(320))
+    smtp_host: Mapped[str | None] = mapped_column(String(253))
+    smtp_password: Mapped[str | None] = mapped_column(EncryptedString())
     scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
     status: Mapped[ConnectionStatus] = mapped_column(
         Enum(ConnectionStatus), default=ConnectionStatus.PENDING, nullable=False, index=True
@@ -167,6 +169,12 @@ class EmailConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     organization: Mapped["Organization"] = relationship(back_populates="email_connections")
+
+    @property
+    def smtp_credential_ref(self) -> str | None:
+        if self.provider == EmailProviderKind.BUSINESS_SMTP:
+            return self.credential_secret_ref
+        return None
 
 
 class SsoConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -533,6 +541,8 @@ class Scenario(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     persona: Mapped["ImpersonationPersona | None"] = relationship(foreign_keys=[persona_id])
 
+    context_profile: Mapped["ContextProfile | None"] = relationship(foreign_keys=[profile_id])
+
 
 class ScenarioVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "scenario_versions"
@@ -582,6 +592,18 @@ class Campaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     delivery_attempts: Mapped[list["DeliveryAttempt"]] = relationship(back_populates="campaign")
     events: Mapped[list["EventLog"]] = relationship(back_populates="campaign")
     runs: Mapped[list["CampaignRun"]] = relationship(back_populates="campaign")
+
+
+class CampaignInboxTestReceipt(Base):
+    __tablename__ = "campaign_inbox_test_receipts"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    campaign_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    points: Mapped[int | None] = mapped_column(Integer)
 
 
 class CampaignRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):

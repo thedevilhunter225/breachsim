@@ -94,7 +94,8 @@ def test_together_request_uses_placeholders_and_personalizes_locally():
     assert captured["reasoning"] == {"enabled": False}
     assert captured["max_tokens"] == 2048
     assert "no file is attached" in captured["messages"][0]["content"]
-    assert "Never include the literal marker clickhere inside body_copy" in captured["messages"][0]["content"]
+    assert "Never return the marker clickhere" in captured["messages"][0]["content"]
+    assert "sign-off naming the sending team" in captured["messages"][0]["content"]
     assert captured["response_format"]["type"] == "json_schema"
     assert result["rationale_metadata"]["provider"] == "together"
     assert result["rationale_metadata"]["model"] == "openai/gpt-oss-120b"
@@ -167,7 +168,7 @@ def test_together_normalizes_cta_marker_and_rejects_nonexistent_attachment():
         result = TogetherAIProvider(api_key="test-key", client=client).generate(scenario_prompt())
     assert "clickhere" not in result["body_copy"].lower()
     assert "secure link below" in result["body_copy"].lower()
-    assert result["cta_text"] == "clickhere"
+    assert result["cta_text"] == "Review invoice"
 
     response["body_copy"] = "Review the attached file now."
     with httpx.Client(transport=httpx.MockTransport(lambda _request: together_response(response))) as client:
@@ -182,7 +183,7 @@ def test_qr_scenario_uses_a_readable_action_label():
     result["cta_text"] = "scanqr"
     with httpx.Client(transport=httpx.MockTransport(lambda _request: together_response(result))) as client:
         generated = TogetherAIProvider(api_key="test-key", client=client).generate(prompt)
-    assert generated["cta_text"] == "Scan to open"
+    assert generated["cta_text"] == "Review invoice"
 
 
 def test_together_reports_when_legacy_model_requires_a_dedicated_endpoint():

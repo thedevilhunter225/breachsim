@@ -49,7 +49,7 @@ BreachSim ensures that the people it authorizes to process Customer Personal Dat
 
 6.3 BreachSim imposes data-protection obligations on each subprocessor that are no less protective than this DPA and remains responsible for its subprocessors' performance.
 
-6.4 Services the Customer contracts for itself — its Microsoft 365 or Google Workspace tenant, through which simulations are sent, and its identity provider, used for single sign-on and directory provisioning — act under the Customer's own agreements and are not BreachSim subprocessors.
+6.4 The Customer's mail provider (Microsoft 365, Google Workspace or the Customer's Business SMTP provider) and its identity provider for single sign-on and directory provisioning act under the Customer's own agreements and are not BreachSim subprocessors.
 
 6.5 SMS, voice-call and synthetic-media (cloned voice or video) features are not used. They would involve additional subprocessors and may be enabled only under a written amendment to the Agreement and, for any person whose voice or likeness would be used, with that person's explicit consent.
 

@@ -38,7 +38,7 @@ def _account(client, admin_headers, role: str) -> dict[str, str]:
 
 
 def _sandbox_campaign(client, admin_headers, manager_headers, *, channel: str, theme: str) -> dict:
-    """Generate, approve and deliver one sandbox campaign; return the manager's view of its attempt."""
+    """Generate, approve and launch one sandbox campaign; return the manager's view of its attempt."""
     employee = client.get("/api/v1/employees", headers=manager_headers).json()[0]
     scenario = client.post(
         "/api/v1/scenarios/generate",
@@ -64,7 +64,7 @@ def _sandbox_campaign(client, admin_headers, manager_headers, *, channel: str, t
     campaign_id = campaign.json()["id"]
     assert client.post(f"/api/v1/campaigns/{campaign_id}/request-approval", headers=manager_headers).status_code == 200
     assert client.post(f"/api/v1/campaigns/{campaign_id}/approve", headers=admin_headers).status_code == 200
-    delivered = client.post(f"/api/v1/campaigns/{campaign_id}/deliver", headers=manager_headers)
+    delivered = client.post(f"/api/v1/campaigns/{campaign_id}/launch-sandbox", headers=manager_headers)
     assert delivered.status_code == 200, delivered.text
     return delivered.json()[0]
 

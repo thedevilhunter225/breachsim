@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import LAUNCH_ROLES, has_any_role, require_operator, require_roles
@@ -15,14 +15,21 @@ from app.models.entities import (
     CampaignScenario,
     CampaignTarget,
     DeliveryAttempt,
+    EmailConnection,
     Employee,
     LandingToken,
     Scenario,
 )
-from app.models.enums import CampaignRunStatus, CampaignStatus, UserRole
+from app.models.enums import CampaignRunStatus, CampaignStatus, Channel, EmailProviderKind, UserRole
 from app.schemas.campaigns import CampaignCreate, CampaignRead, CampaignUpdate, DeliveryAttemptRead
 from app.schemas.enterprise import CampaignRunCreate, CampaignRunRead
+from app.schemas.integrations import CampaignEmailTestPreview, CampaignEmailTestRead, CampaignEmailTestResult
 from app.services.audit import audit_log
+from app.services.campaign_email_test import (
+    latest_inbox_test_result,
+    preview_campaign_email_test,
+    send_campaign_email_test,
+)
 from app.services.campaign_runs import (
     create_campaign_run,
     dispatch_outbox,
@@ -177,12 +184,17 @@ def update_campaign(
     if not campaign:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found")
     becoming_live = campaign.sandbox_mode and payload.sandbox_mode is False
-    if becoming_live and campaign.status in {CampaignStatus.ACTIVE, CampaignStatus.COMPLETED}:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An active campaign cannot change delivery mode")
+    changing_live_delivery = not campaign.sandbox_mode and payload.sandbox_mode is not True and (
+        (payload.email_connection_id is not None and payload.email_connection_id != campaign.email_connection_id)
+        or (payload.landing_domain_id is not None and payload.landing_domain_id != campaign.landing_domain_id)
+    )
+    needs_approval = becoming_live or changing_live_delivery
+    if needs_approval and campaign.status in {CampaignStatus.ACTIVE, CampaignStatus.COMPLETED}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An active campaign cannot change delivery settings")
     for key, value in payload.model_dump(exclude_none=True).items():
         setattr(campaign, key, value)
-    if becoming_live:
-        # The approval covered a sandbox run; live delivery needs a fresh one.
+    if needs_approval:
+        # The selected sender determines which message the employee will receive.
         campaign.approved_by_user_id = None
         campaign.second_approved_by_user_id = None
         if campaign.status in {CampaignStatus.APPROVED, CampaignStatus.SCHEDULED}:
@@ -232,6 +244,41 @@ def launch_sandbox(campaign_id: uuid.UUID, db: Annotated[Session, Depends(get_db
     return serialize_attempts(db, attempts)
 
 
+@router.get("/campaigns/{campaign_id}/test-email/preview", response_model=CampaignEmailTestPreview)
+def get_campaign_email_test_preview(
+    campaign_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    response: Response,
+    user=Depends(require_roles(UserRole.ADMIN)),
+):
+    preview = preview_campaign_email_test(db, campaign_id=campaign_id, actor=user)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["ETag"] = f'"{preview.preview_id}"'
+    return preview
+
+
+@router.get("/campaigns/{campaign_id}/test-email/result", response_model=CampaignEmailTestResult)
+def get_campaign_email_test_result(
+    campaign_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    response: Response,
+    user=Depends(require_roles(UserRole.ADMIN)),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return latest_inbox_test_result(db, campaign_id=campaign_id, actor=user)
+
+
+@router.post("/campaigns/{campaign_id}/test-email", response_model=CampaignEmailTestRead)
+def test_campaign_email(
+    campaign_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    user=Depends(require_roles(UserRole.ADMIN)),
+):
+    send_campaign_email_test(db, campaign_id=campaign_id, actor=user, if_match=if_match)
+    return CampaignEmailTestRead()
+
+
 @router.post("/campaigns/{campaign_id}/deliver", response_model=list[DeliveryAttemptRead])
 def deliver(
     campaign_id: uuid.UUID,
@@ -240,7 +287,7 @@ def deliver(
     user=Depends(require_roles(UserRole.ADMIN, UserRole.CAMPAIGN_MANAGER)),
 ):
     """Run a campaign for real on whichever channel it targets."""
-    if is_production_environment(settings.environment):
+    if is_production_environment(settings.environment) or _uses_business_smtp(db, campaign_id, user):
         if not idempotency_key:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Idempotency-Key is required")
         run = create_campaign_run(
@@ -254,6 +301,13 @@ def deliver(
         return serialize_attempts(db, attempts)
     attempts = deliver_campaign(db, campaign_id=campaign_id, actor=user)
     return serialize_attempts(db, attempts)
+
+
+def _uses_business_smtp(db: Session, campaign_id: uuid.UUID, user) -> bool:
+    return db.query(Campaign.id).join(EmailConnection, EmailConnection.id == Campaign.email_connection_id).filter(
+        Campaign.id == campaign_id, Campaign.organization_id == user.organization_id,
+        EmailConnection.organization_id == user.organization_id, EmailConnection.provider == EmailProviderKind.BUSINESS_SMTP,
+    ).first() is not None
 
 
 @router.post("/campaigns/{campaign_id}/runs", response_model=CampaignRunRead, status_code=status.HTTP_202_ACCEPTED)
@@ -352,8 +406,17 @@ def retry_run_failures(
 
 
 @router.post("/campaigns/{campaign_id}/deliver-email", response_model=list[DeliveryAttemptRead])
-def deliver_email(campaign_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], user=Depends(require_roles(UserRole.ADMIN, UserRole.CAMPAIGN_MANAGER))):
+def deliver_email(
+    campaign_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    user=Depends(require_roles(UserRole.ADMIN, UserRole.CAMPAIGN_MANAGER)),
+):
     """Retained for existing integrations; prefer the channel-agnostic /deliver endpoint."""
+    if _uses_business_smtp(db, campaign_id, user):
+        if db.get(Campaign, campaign_id).channel != Channel.EMAIL:
+            raise HTTPException(status_code=400, detail="Use the generic deliver endpoint for non-email channels")
+        return deliver(campaign_id, db, idempotency_key, user)
     attempts = deliver_campaign_email(db, campaign_id=campaign_id, actor=user)
     return serialize_attempts(db, attempts)
 

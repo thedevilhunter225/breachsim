@@ -2,7 +2,7 @@
 
 from fastapi import HTTPException, status
 
-from app.models.entities import Campaign
+from app.models.entities import Campaign, ScenarioVersion
 
 
 def require_campaign_approval(campaign: Campaign) -> None:
@@ -16,4 +16,12 @@ def require_campaign_approval(campaign: Campaign) -> None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Delivery requires an administrator to approve the campaign",
+        )
+
+
+def require_campaign_delivery_scope(version: ScenarioVersion) -> None:
+    if (version.rationale_metadata or {}).get("delivery_scope") == "inbox_test":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This draft was reviewed for the configured test inbox. Send it from the inbox test preview.",
         )

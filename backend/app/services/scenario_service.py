@@ -5,10 +5,12 @@ from datetime import datetime, timezone
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.config import is_production_environment, settings
 from app.models.entities import Campaign, CampaignScenario, Employee, Organization, Scenario, ScenarioVersion
-from app.models.enums import CampaignStatus, ScenarioStatus
+from app.models.enums import CampaignStatus, Channel, ScenarioStatus
 from app.schemas.scenarios import ScenarioEditRequest, ScenarioGenerateRequest
 from app.services.audit import audit_log
+from app.services.email_integration import fixed_lab_recipients
 from app.services.llm import (
     LLMProvider,
     LLMProviderError,
@@ -20,6 +22,26 @@ from app.services.media_generation import generate_media_for_version
 from app.services.personas import resolve_persona_for_scenario, to_context
 from app.services.policy_engine import get_or_create_policy, validate_generated_content, validate_generation_request
 from app.services.profiling import ensure_context_profile
+from app.services.training_ai import (
+    TRAINING_AI_THEMES,
+    TrainingAIBriefError,
+    TrainingAIConfigurationError,
+    TrainingAITimeoutError,
+    generate_training_ai_scenario,
+)
+
+
+def _requires_training_ai(organization: Organization | None, employee: Employee, channel: Channel) -> bool:
+    recipients = fixed_lab_recipients()
+    return (
+        settings.lab_campaign_test_ai_required
+        and not is_production_environment(settings.environment)
+        and channel in {Channel.EMAIL, Channel.QR}
+        and organization is not None
+        and organization.slug == settings.lab_campaign_test_organization_slug
+        and len(recipients) == 1
+        and (employee.email or "").casefold() in recipients
+    )
 
 
 def generate_scenario(db: Session, *, request: ScenarioGenerateRequest, actor, llm_provider: LLMProvider | None = None) -> Scenario:
@@ -64,18 +86,40 @@ def generate_scenario(db: Session, *, request: ScenarioGenerateRequest, actor, l
         persona=to_context(persona, disclosure_text=organization.impersonation_disclosure_text if organization else None),
         disclosure_text=organization.impersonation_disclosure_text if organization else None,
     )
-    provider = llm_provider or get_default_llm_provider()
-    try:
-        result = provider.generate(prompt)
-    except LLMProviderError as exc:
-        result = RuleBasedLLMProvider().generate(prompt)
-        result["rationale_metadata"].update(
-            {
-                "provider_status": "fallback",
-                "fallback_from": type(provider).__name__,
-                "fallback_reason": str(exc),
-            }
-        )
+    if _requires_training_ai(organization, employee, request.channel):
+        if request.theme not in TRAINING_AI_THEMES:
+            raise HTTPException(status_code=400, detail="Choose a supported theme for the AI training draft")
+        try:
+            result = generate_training_ai_scenario(
+                theme=request.theme,
+                channel=request.channel,
+                difficulty=request.difficulty_level,
+                department=prompt.department_name,
+                instructions=request.prompt_instructions,
+                employee_name=employee.full_name,
+                employee_identifiers=(employee.email, employee.phone, employee.employee_id, employee.external_id),
+            )
+        except TrainingAIBriefError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except TrainingAIConfigurationError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except TrainingAITimeoutError as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except LLMProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    else:
+        provider = llm_provider or get_default_llm_provider()
+        try:
+            result = provider.generate(prompt)
+        except LLMProviderError as exc:
+            result = RuleBasedLLMProvider().generate(prompt)
+            result["rationale_metadata"].update(
+                {
+                    "provider_status": "fallback",
+                    "fallback_from": type(provider).__name__,
+                    "fallback_reason": str(exc),
+                }
+            )
 
     post_validation = validate_generated_content(
         policy,

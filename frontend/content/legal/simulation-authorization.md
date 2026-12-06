@@ -41,8 +41,8 @@ Only active participants whose email domain the customer has verified in BreachS
 ## 4. Scope: domains and sender
 
 - Recipient email domains (each must be verified in BreachSim): ______________________
-- Sender mailbox (a dedicated mailbox in the customer's tenant): ______________________
-- Mail platform: ☐ Microsoft 365 (Microsoft Graph, application permission Mail.Send limited to the sender mailbox) ☐ Google Workspace (Gmail API, domain-wide delegation limited to the gmail.send scope)
+- Sender mailbox (a dedicated mailbox controlled by the customer): ______________________
+- Mail platform: ☐ Microsoft 365 (Microsoft Graph, application permission Mail.Send limited to the sender mailbox) ☐ Google Workspace (Gmail API, domain-wide delegation limited to the gmail.send scope) ☐ Business SMTP (labeled Email and QR verification messages)
 - Landing domain for simulation links: ☐ BreachSim platform subdomain ______________________ ☐ Verified custom domain ______________________
 
 ## 5. Permitted channels
@@ -89,7 +89,7 @@ SMS, voice-call and synthetic-media (cloned voice or video) simulations are not 
 - Secondary contact: ______________________
 - BreachSim operations contact: [Operations contact]
 
-The customer's administrators and campaign managers can pause or cancel a campaign at any time from the BreachSim console. Pausing stops further messages from being claimed for sending, although messages already submitted may still complete; cancelling marks unsent messages as cancelled. The customer can also revoke BreachSim's mail access in its Microsoft 365 or Google Workspace tenant at any time, which stops further sending. If the emergency contact asks BreachSim to stop a campaign, BreachSim operations will act under [Operations stop procedure and response time].
+The customer's administrators and campaign managers can pause or cancel a campaign at any time from the BreachSim console. Pausing stops further messages from being claimed for sending, although messages already submitted may still complete. Cancelling marks unsent messages as cancelled. The customer can revoke BreachSim's mail access in its Microsoft 365 or Google Workspace tenant, or revoke its Business SMTP connection in BreachSim, at any time to stop further sending. If the emergency contact asks BreachSim to stop a campaign, BreachSim operations will act under [Operations stop procedure and response time].
 
 A message that the mail provider has already accepted cannot be recalled, and its link stays usable until it expires (30 days by default) unless BreachSim operations revokes the links or blocks the landing hostname.
 

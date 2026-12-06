@@ -171,7 +171,7 @@ async def receive_provider_reconciliation(
     timestamp: Annotated[int, Header(alias="X-BreachSim-Timestamp")],
 ):
     connection = _tenant_connection(db, connection_id=connection_id)
-    if connection.provider != provider or provider == EmailProviderKind.SMTP_LAB:
+    if connection.provider != provider or provider in (EmailProviderKind.SMTP_LAB, EmailProviderKind.BUSINESS_SMTP):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Email connection not found")
     if abs(int(time.time()) - timestamp) > SIGNATURE_WINDOW_SECONDS:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Webhook signature has expired")

@@ -12,6 +12,7 @@ from app.db.session import get_db
 from app.models.entities import AuditLog, ImpersonationPersona, Organization
 from app.models.enums import PersonaStatus, UserRole
 from app.schemas.integrations import (
+    CampaignEmailTestAvailability,
     EmailIntegrationRead,
     EmailIntegrationUpdate,
     ImpersonationSettingsRead,
@@ -22,6 +23,7 @@ from app.schemas.integrations import (
     SmsIntegrationUpdate,
 )
 from app.services.audit import audit_log
+from app.services.campaign_email_test import campaign_email_test_available
 from app.services.email_integration import serialize_email_integration, update_email_integration
 from app.services.media import video_provider_status, voice_provider_status
 from app.services.sms_integration import send_android_demo_sms, serialize_sms_integration, update_sms_integration
@@ -60,6 +62,14 @@ def put_email_integration(
     db.commit()
     db.refresh(org)
     return serialize_email_integration(org)
+
+
+@router.get("/integrations/email/campaign-test", response_model=CampaignEmailTestAvailability)
+def get_campaign_email_test(
+    db: Annotated[Session, Depends(get_db)],
+    user=Depends(require_roles(UserRole.ADMIN)),
+):
+    return CampaignEmailTestAvailability(available=campaign_email_test_available(db, user.organization_id))
 
 
 @router.get("/integrations/sms", response_model=SmsIntegrationRead)

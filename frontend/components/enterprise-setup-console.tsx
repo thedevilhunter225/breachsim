@@ -24,6 +24,8 @@ import {
   createDeliverySuppression,
   createScimCredential,
   createSsoConnection,
+  emailProviderNames,
+  getEmailConnectionSetupOptions,
   getEnterpriseEmailConnections,
   getDeliverySuppressions,
   getGoogleDomainWideDelegationSetup,
@@ -32,6 +34,7 @@ import {
   getScimCredentials,
   getSsoConnections,
   rotateOrganizationDomainVerification,
+  revokeEnterpriseEmailConnection,
   deactivateDeliverySuppression,
   setPrimaryOrganizationDomain,
   startMicrosoftAdminConsent,
@@ -39,6 +42,7 @@ import {
   updateOrganizationBranding,
   verifyOrganizationDomain,
   type EnterpriseEmailConnection,
+  type EmailConnectionSetupOptions,
   type DeliverySuppression,
   type GoogleDomainWideDelegationSetup,
   type OrganizationBranding,
@@ -69,14 +73,17 @@ export function EnterpriseSetupConsole() {
   const [ssoConnections, setSsoConnections] = useState<SsoConnection[]>([]);
   const [domainForm, setDomainForm] = useState({ hostname: "", purpose: "recipient" });
   const [connectionForm, setConnectionForm] = useState({
-    provider: "microsoft_graph",
-    display_name: "Microsoft 365",
+    provider: "microsoft_graph" as EnterpriseEmailConnection["provider"],
     sender_email: "",
     sender_name: "Security Awareness",
     customer_tenant_id: "",
     delegated_subject: "",
     rate_limit_per_minute: 120,
   });
+  const [smtpHost, setSmtpHost] = useState("smtp.hostinger.com");
+  const [setupOptions, setSetupOptions] = useState<EmailConnectionSetupOptions | null>(null);
+  const smtpMode = setupOptions?.business_smtp_credential_mode;
+  const smtpSetupReady = smtpMode === "key_vault" || smtpMode === "encrypted_password";
   const [exclusionEmail, setExclusionEmail] = useState("");
   const [ssoForm, setSsoForm] = useState({
     provider: "entra",
@@ -91,17 +98,19 @@ export function EnterpriseSetupConsole() {
 
   const load = useCallback(async () => {
     if (!session) return;
-    const [domainRows, brand, emailRows, suppressionRows, scimRows, ssoRows] = await Promise.all([
+    const [domainRows, brand, emailRows, suppressionRows, scimRows, ssoRows, emailSetup] = await Promise.all([
       getOrganizationDomains(session.access_token),
       getOrganizationBranding(session.access_token),
       getEnterpriseEmailConnections(session.access_token),
       getDeliverySuppressions(session.access_token),
       getScimCredentials(session.access_token),
       getSsoConnections(session.access_token),
+      getEmailConnectionSetupOptions(session.access_token).catch(() => null),
     ]);
     setDomains(domainRows);
     setBranding(brand);
     setConnections(emailRows);
+    setSetupOptions(emailSetup);
     setSuppressions(suppressionRows);
     setScimCredentials(scimRows);
     setSsoConnections(ssoRows);
@@ -255,34 +264,58 @@ export function EnterpriseSetupConsole() {
       ) : null}
 
       <section className="card p-5 md:p-6">
-        <SectionTitle icon={MailCheck} title="Customer-owned email" subtitle="Microsoft Graph or Google Workspace submits from the customer-authorized sender mailbox." />
+        <SectionTitle icon={MailCheck} title="Customer-owned email" subtitle="Connect a sender mailbox for your organization's Email and QR campaigns." />
         <form
           className="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3"
           onSubmit={(event) => {
             event.preventDefault();
+            if (connectionForm.provider === "business_smtp" && !smtpSetupReady) return;
+            const passwordInput = event.currentTarget.elements.namedItem("smtp_password") as HTMLInputElement | null;
+            const smtpPassword = passwordInput?.value;
+            if (passwordInput) passwordInput.value = "";
             void run("add-connection", async () => {
               await createEnterpriseEmailConnection(session!.access_token, {
-                ...connectionForm,
-                customer_tenant_id: connectionForm.customer_tenant_id || null,
-                delegated_subject: connectionForm.delegated_subject || null,
+                provider: connectionForm.provider,
+                display_name: emailProviderNames[connectionForm.provider],
+                sender_email: connectionForm.sender_email.trim(),
+                sender_name: connectionForm.sender_name.trim(),
+                rate_limit_per_minute: connectionForm.rate_limit_per_minute,
+                ...(connectionForm.provider === "microsoft_graph" && { customer_tenant_id: connectionForm.customer_tenant_id.trim() }),
+                ...(connectionForm.provider === "google_workspace" && { delegated_subject: connectionForm.delegated_subject.trim() }),
+                ...(connectionForm.provider === "business_smtp" && { smtp_host: smtpHost.trim() }),
+                ...(connectionForm.provider === "business_smtp" && smtpMode === "encrypted_password" && { smtp_password: smtpPassword }),
               });
               await load();
-            }, "Email connection created. Complete authorization and run the health check.");
+            }, connectionForm.provider === "business_smtp" && smtpMode === "key_vault"
+              ? "Business SMTP connection created. Store its mailbox password in the Key Vault secret shown below, then run Health check."
+              : "Email connection created. Complete the provider setup and run Health check.");
           }}
         >
-          <select className="field" value={connectionForm.provider} onChange={(event) => setConnectionForm({ ...connectionForm, provider: event.target.value, display_name: event.target.value === "microsoft_graph" ? "Microsoft 365" : "Google Workspace" })}>
-            <option value="microsoft_graph">Microsoft 365</option>
-            <option value="google_workspace">Google Workspace</option>
+          <select aria-label="Email provider" className="field" value={connectionForm.provider} onChange={(event) => setConnectionForm({ ...connectionForm, provider: event.target.value as EnterpriseEmailConnection["provider"] })}>
+            {Object.entries(emailProviderNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <Field value={connectionForm.sender_email} onChange={(value) => setConnectionForm({ ...connectionForm, sender_email: value })} placeholder="awareness@company.com" type="email" required />
           <Field value={connectionForm.sender_name} onChange={(value) => setConnectionForm({ ...connectionForm, sender_name: value })} placeholder="Security Awareness" required />
           {connectionForm.provider === "microsoft_graph" ? (
             <Field value={connectionForm.customer_tenant_id} onChange={(value) => setConnectionForm({ ...connectionForm, customer_tenant_id: value })} placeholder="Microsoft tenant ID" required />
-          ) : (
+          ) : connectionForm.provider === "google_workspace" ? (
             <Field value={connectionForm.delegated_subject} onChange={(value) => setConnectionForm({ ...connectionForm, delegated_subject: value })} placeholder="Delegated Workspace sender" type="email" required />
+          ) : (
+            <>
+              <label className="space-y-1 text-sm font-semibold">
+                <span>SMTP hostname</span>
+                <input className="field" value={smtpHost} onChange={(event) => setSmtpHost(event.target.value)} placeholder="smtp.hostinger.com" required />
+              </label>
+              <SmtpCredentialField mode={smtpMode} onRetry={() => void run("smtp-setup", async () => {
+                setSetupOptions(await getEmailConnectionSetupOptions(session!.access_token));
+              }, "Credential settings loaded.")} />
+              <p className="self-end text-xs leading-5 text-muted">
+                BreachSim signs in with the sender email over STARTTLS on port 587. Scored Email and QR campaigns use a standard labeled verification message.
+              </p>
+            </>
           )}
           <Field value={String(connectionForm.rate_limit_per_minute)} onChange={(value) => setConnectionForm({ ...connectionForm, rate_limit_per_minute: Number(value) || 1 })} placeholder="Messages/minute" type="number" required />
-          <ActionButton busy={busy === "add-connection"}>Create connection</ActionButton>
+          <ActionButton busy={busy === "add-connection"} disabled={connectionForm.provider === "business_smtp" && !smtpSetupReady}>Create connection</ActionButton>
         </form>
 
         <div className="mt-5 grid gap-3">
@@ -292,6 +325,15 @@ export function EnterpriseSetupConsole() {
                 <div>
                   <div className="font-semibold text-ink">{connection.display_name}</div>
                   <div className="mt-1 text-sm text-muted">{connection.sender_name} · {connection.sender_email}</div>
+                  {connection.provider === "business_smtp" && connection.smtp_host ? (
+                    <div className="mt-1 text-xs text-muted">{connection.smtp_host} · STARTTLS · 587</div>
+                  ) : null}
+                  {connection.smtp_credential_ref && connection.status !== "revoked" ? (
+                    <div className="mt-2 text-xs leading-5 text-muted">
+                      <div>Key Vault secret name <code className="break-all">{connection.smtp_credential_ref.replace(/^kv:\/\//, "")}</code></div>
+                      {connection.status !== "healthy" ? <div>Store the mailbox password under this name in the Key Vault for this deployment, then run Health check.</div> : null}
+                    </div>
+                  ) : null}
                   {connection.reconciliation_secret_ref ? (
                     <div className="mt-2 text-xs text-muted">Reconciliation secret: <code>{connection.reconciliation_secret_ref}</code></div>
                   ) : null}
@@ -299,7 +341,7 @@ export function EnterpriseSetupConsole() {
                 </div>
                 <Status value={connection.status} />
               </div>
-              <div className="mt-4 flex flex-wrap gap-2">
+              {connection.status !== "revoked" ? <div className="mt-4 flex flex-wrap gap-2">
                 {connection.provider === "microsoft_graph" && !connection.authorized_at ? (
                   <SmallButton label="Admin consent" onClick={() => void run(`consent-${connection.id}`, async () => {
                     const result = await startMicrosoftAdminConsent(session!.access_token, connection.id);
@@ -315,7 +357,13 @@ export function EnterpriseSetupConsole() {
                 ) : null}
                 <SmallButton label="Health check" onClick={() => void run(`health-${connection.id}`, async () => { await checkEnterpriseEmailConnection(session!.access_token, connection.id); await load(); }, "Connection health checked.")} />
                 <SmallButton label="Send test" onClick={() => void run(`test-${connection.id}`, async () => { await testEnterpriseEmailConnection(session!.access_token, connection.id); await load(); }, "Provider accepted the administrative test message.")} />
-              </div>
+                {connection.provider === "business_smtp" ? (
+                  <SmallButton label="Revoke connection" onClick={() => {
+                    if (!window.confirm(`Revoke the Business SMTP connection for ${connection.sender_email}? Campaigns using this sender will stop sending.`)) return;
+                    void run(`revoke-${connection.id}`, async () => { await revokeEnterpriseEmailConnection(session!.access_token, connection.id); await load(); }, "Business SMTP connection revoked.");
+                  }} />
+                ) : null}
+              </div> : null}
               {googleSetups[connection.id] ? (
                 <div className="mt-4 rounded-lg border border-line bg-surface-muted p-3 text-xs text-muted">
                   <div>OAuth client ID: <code className="break-all">{googleSetups[connection.id].oauth_client_id}</code></div>
@@ -453,6 +501,26 @@ function SectionTitle({ icon: Icon, title, subtitle }: { icon: typeof Cloud; tit
   );
 }
 
+export function SmtpCredentialField({ mode, onRetry }: { mode?: EmailConnectionSetupOptions["business_smtp_credential_mode"]; onRetry: () => void }) {
+  if (mode === "encrypted_password") {
+    return (
+      <label className="space-y-1 text-sm font-semibold">
+        <span>Mailbox password</span>
+        <input className="field" name="smtp_password" type="password" autoComplete="off" required />
+      </label>
+    );
+  }
+  if (mode === "key_vault") {
+    return <p className="self-end text-xs leading-5 text-muted">Create the connection to get its Azure Key Vault secret name. Your Key Vault administrator will store the mailbox password there.</p>;
+  }
+  return (
+    <div className="self-end space-y-2 text-xs text-muted">
+      <p>Load the credential settings before connecting this mailbox.</p>
+      <SmallButton label="Load credential settings" onClick={onRetry} />
+    </div>
+  );
+}
+
 function Field({ value, onChange, placeholder, type = "text", required = false }: { value: string; onChange: (value: string) => void; placeholder: string; type?: string; required?: boolean }) {
   return <input className="field" value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} type={type} required={required} />;
 }
@@ -461,8 +529,8 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
   return <label className="flex items-center gap-3 rounded-lg border border-line px-3 py-2 text-sm text-muted"><input type="color" value={value} onChange={(event) => onChange(event.target.value)} /><span>{label}</span><code className="ml-auto text-xs">{value}</code></label>;
 }
 
-function ActionButton({ busy, children }: { busy: boolean; children: React.ReactNode }) {
-  return <button type="submit" className="app-primary-button" disabled={busy}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}{children}</button>;
+function ActionButton({ busy, disabled = false, children }: { busy: boolean; disabled?: boolean; children: React.ReactNode }) {
+  return <button type="submit" className="app-primary-button" disabled={busy || disabled}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}{children}</button>;
 }
 
 function SmallButton({ label, onClick }: { label: string; onClick: () => void }) {

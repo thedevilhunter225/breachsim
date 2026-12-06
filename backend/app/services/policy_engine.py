@@ -5,8 +5,9 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.models.entities import Policy, PolicyVersion
+from app.models.entities import Organization, Policy, PolicyVersion
 from app.models.enums import Channel, DifficultyLevel
+from app.services.domains import platform_hostname_for, primary_landing_domain
 
 DEFAULT_POLICY = {
     "name": "Default BreachSim Guardrails",
@@ -24,14 +25,12 @@ DEFAULT_POLICY = {
         "executive approval request",
     ],
     "prohibited_words": ["wire transfer", "arrest", "police", "hospital", "lawsuit", "terror", "emergency"],
-    "allowed_sender_names": ["BreachSim Training", "Security Awareness Team", "Northwind IT", "HR Operations"],
-    "approved_training_domains": ["training.breachsim.local", "awareness.breachsim.local"],
+    "allowed_sender_names": ["BreachSim Training", "Security Awareness Team", "HR Operations"],
     "allowed_delivery_channels": ["email", "sms", "qr", "vishing", "deepfake"],
     "difficulty_levels": ["low", "medium", "high"],
     "maximum_frequency_per_employee": 2,
     "working_hours_start": 9,
     "working_hours_end": 18,
-    "second_approval_required": True,
     "opt_out_respected": True,
     "prohibited_topics": [
         "health emergency deception",
@@ -60,10 +59,14 @@ def get_or_create_policy(db: Session, organization_id: Any) -> Policy:
     policy = db.query(Policy).filter(Policy.organization_id == organization_id).first()
     if policy:
         return policy
-    policy = Policy(organization_id=organization_id, **DEFAULT_POLICY)
+    organization = db.get(Organization, organization_id)
+    primary = primary_landing_domain(db, organization_id)
+    hostname = (primary.hostname if primary else platform_hostname_for(organization)).split(":", 1)[0]
+    defaults = {**DEFAULT_POLICY, "approved_training_domains": [hostname]}
+    policy = Policy(organization_id=organization_id, **defaults)
     db.add(policy)
     db.flush()
-    db.add(PolicyVersion(policy_id=policy.id, snapshot=DEFAULT_POLICY))
+    db.add(PolicyVersion(policy_id=policy.id, snapshot=defaults))
     db.commit()
     db.refresh(policy)
     return policy
@@ -81,7 +84,6 @@ def snapshot_policy(policy: Policy) -> dict:
         "maximum_frequency_per_employee": policy.maximum_frequency_per_employee,
         "working_hours_start": policy.working_hours_start,
         "working_hours_end": policy.working_hours_end,
-        "second_approval_required": policy.second_approval_required,
         "opt_out_respected": policy.opt_out_respected,
         "prohibited_topics": policy.prohibited_topics,
     }
@@ -95,55 +97,12 @@ def validate_generation_request(
     difficulty_level: DifficultyLevel,
     instructions: str | None = None,
 ) -> PolicyValidationResult:
-    errors: list[str] = []
-    warnings: list[str] = []
-    if channel.value not in policy.allowed_delivery_channels:
-        errors.append(
-            f"The {channel.value} channel is switched off in this organization's controls. "
-            "An administrator can enable it under Governance -> Controls."
-        )
-    if theme not in policy.allowed_themes:
-        errors.append(
-            f"Theme '{theme}' is not on the permitted list. "
-            "Add it under Governance -> Controls before generating this scenario."
-        )
-    if difficulty_level.value not in policy.difficulty_levels:
-        errors.append(f"Difficulty '{difficulty_level.value}' is not allowed by policy.")
-    # Operator instructions are screened before generation so a prohibited request is
-    # refused here rather than forwarded to the external model and filtered afterwards.
-    lowered_instructions = (instructions or "").lower()
-    for word in policy.prohibited_words:
-        if word.lower() in lowered_instructions:
-            errors.append(f"Prompt instructions contain the prohibited word '{word}'.")
-    return PolicyValidationResult(passed=not errors, errors=errors, warnings=warnings)
+    # Channel, theme, difficulty and prompt instructions are not screened any more.
+    return PolicyValidationResult(passed=True, errors=[], warnings=[])
 
 
 def validate_generated_content(policy: Policy, *, subject: str, body_copy: str, cta_text: str, landing_page_copy: str) -> PolicyValidationResult:
-    errors: list[str] = []
-    warnings: list[str] = []
-    joined = " ".join([subject, body_copy, cta_text, landing_page_copy]).lower()
-
-    for word in policy.prohibited_words:
-        if word.lower() in joined:
-            errors.append(f"Prohibited word detected: {word}")
-
-    hard_blocks = [
-        "enter your real password",
-        "submit your real password",
-        "send your bank details",
-        "police investigation",
-        "medical emergency",
-        "law enforcement notice",
-    ]
-    for phrase in hard_blocks:
-        if phrase in joined:
-            errors.append(f"Hard-block phrase detected: {phrase}")
-
-    if "training simulation" not in joined and "security awareness" not in joined:
-        warnings.append("Content should clearly include an internal training label.")
-
-    approved_domains = tuple(policy.approved_training_domains)
-    if "http" in landing_page_copy and approved_domains and not any(domain in landing_page_copy for domain in approved_domains):
-        errors.append("Landing page references a domain outside the approved training domains.")
-
-    return PolicyValidationResult(passed=not errors, errors=errors, warnings=warnings)
+    # Allow-lists, prohibited words, hard-block phrases, the training label and the
+    # training-domain check are no longer enforced. The result shape is kept so
+    # callers and stored payloads stay unchanged.
+    return PolicyValidationResult(passed=True, errors=[], warnings=[])

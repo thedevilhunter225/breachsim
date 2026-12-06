@@ -57,17 +57,25 @@ x-backend-environment: &backend-environment
   # The four operator accounts (admin/manager/auditor/reviewer) are always created on first
   # startup. SEED_DEMO_CONTENT=true additionally seeds a sample employee directory so you
   # have people to run a campaign against immediately.
+  BOOTSTRAP_DEMO_WORKSPACE: ${BOOTSTRAP_DEMO_WORKSPACE:-true}
   SEED_DEMO_CONTENT: ${SEED_DEMO_CONTENT:-true}
+  MANAGE_DEMO_DIRECTORY_ON_STARTUP: ${MANAGE_DEMO_DIRECTORY_ON_STARTUP:-true}
   # In-database durable transactional outbox: campaign launch records outbox events and the
   # dispatcher delivers them. This exercises the real delivery pipeline without Azure.
   EMAIL_DELIVERY_BACKEND: database
+  BUSINESS_SMTP_ALLOWED_HOSTS: ${BUSINESS_SMTP_ALLOWED_HOSTS-smtp.hostinger.com}
   # Narrative generation. rule_based runs free with the deterministic generator; set together
   # (and TOGETHER_API_KEY) in .env.demo for real LLM-generated scenarios.
   AI_PROVIDER: ${AI_PROVIDER:-rule_based}
   TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
   TOGETHER_MODEL: ${TOGETHER_MODEL:-openai/gpt-oss-120b}
-  # Lab adapters and synthetic media stay off for a public demo.
+  # The lab email adapter is limited to an operator-maintained, fixed recipient list.
+  # It remains off unless explicitly enabled for a controlled test.
   LAB_EMAIL_PROVIDER_ENABLED: ${LAB_EMAIL_PROVIDER_ENABLED:-false}
+  LAB_EMAIL_FIXED_RECIPIENTS: ${LAB_EMAIL_FIXED_RECIPIENTS:-}
+  EMAIL_QR_ASSESSMENT_WORKSPACE: ${EMAIL_QR_ASSESSMENT_WORKSPACE:-}
+  LAB_CAMPAIGN_TEST_ORGANIZATION_SLUG: ${LAB_CAMPAIGN_TEST_ORGANIZATION_SLUG:-}
+  LAB_CAMPAIGN_TEST_SENDER: ${LAB_CAMPAIGN_TEST_SENDER:-}
   LAB_SMS_PROVIDER_ENABLED: "false"
   SYNTHETIC_MEDIA_PRODUCTION_APPROVED: "false"
   VOICE_CLONE_PROVIDER: none
@@ -109,7 +117,15 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
-    environment: *backend-environment
+    environment:
+      <<: *backend-environment
+      ACCOUNT_EMAIL_SMTP_HOST: ${ACCOUNT_EMAIL_SMTP_HOST:-}
+      ACCOUNT_EMAIL_SMTP_PORT: ${ACCOUNT_EMAIL_SMTP_PORT:-465}
+      ACCOUNT_EMAIL_SMTP_USERNAME: ${ACCOUNT_EMAIL_SMTP_USERNAME:-}
+      ACCOUNT_EMAIL_SMTP_PASSWORD: ${ACCOUNT_EMAIL_SMTP_PASSWORD:-}
+      ACCOUNT_EMAIL_FROM: ${ACCOUNT_EMAIL_FROM:-}
+      LAB_CAMPAIGN_TEST_AI_REQUIRED: ${LAB_CAMPAIGN_TEST_AI_REQUIRED:-false}
+      OU_API_KEY: ${OU_API_KEY:-}
     command:
       [
         "uvicorn",

@@ -57,6 +57,16 @@ def platform_hostname_for(org: Organization) -> str:
 
 
 def ensure_platform_landing_domain(db: Session, org: Organization) -> OrganizationDomain:
+    # An existing platform-managed host remains authoritative across workspace renames.
+    managed = db.query(OrganizationDomain).filter_by(
+        organization_id=org.id,
+        purpose=DomainPurpose.LANDING,
+        kind=DomainKind.PLATFORM,
+        status=VerificationStatus.ACTIVE,
+    ).order_by(OrganizationDomain.is_primary.desc(), OrganizationDomain.created_at).first()
+    if managed:
+        return managed
+
     preferred = platform_hostname_for(org)
     candidates = [preferred]
     if preferred.startswith("localhost"):

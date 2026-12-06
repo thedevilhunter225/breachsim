@@ -27,7 +27,7 @@ These terms of service ("Terms") are an agreement between [Company legal name], 
 
 2.1 BreachSim is a platform for authorized security-awareness simulations. It lets the Customer manage a participant directory, generate and approve simulation scenarios, send campaigns, show training after each simulation, analyse risk and export reports and evidence.
 
-2.2 In the initial release, simulations are sent by email, either with a unique link or with a QR code shown in the message, from a dedicated mailbox in the Customer's own Microsoft 365 (through Microsoft Graph) or Google Workspace (through the Gmail API) tenant. SMS, voice-call and synthetic-media (cloned voice or video) simulations are not part of the Service and will be offered only under a written amendment.
+2.2 In the initial release, simulations are sent by email, either with a unique link or with a QR code shown in the message, from a dedicated mailbox in the Customer's own Microsoft 365 (through Microsoft Graph) or Google Workspace (through the Gmail API) tenant. A dedicated Business SMTP mailbox can also send labeled verification messages with a unique link or QR code. SMS, voice-call and synthetic-media (cloned voice or video) simulations are not part of the Service and will be offered only under a written amendment.
 
 2.3 Sandbox previews run a campaign through the platform without sending any message.
 
@@ -56,7 +56,7 @@ These terms of service ("Terms") are an agreement between [Company legal name], 
 
 ## 4. Your responsibilities
 
-4.1 **Mail connection.** You authorize BreachSim to send simulations through a dedicated sender mailbox that you control. For Microsoft 365, this means administrator consent to the application permission Mail.Send, limited by an Exchange Online application RBAC assignment to that mailbox. For Google Workspace, this means domain-wide delegation limited to the gmail.send scope for that mailbox. You may revoke this access at any time; revoking it stops delivery.
+4.1 **Mail connection.** You authorize BreachSim to send simulations through a dedicated sender mailbox that you control. For Microsoft 365, this means administrator consent to the application permission Mail.Send, limited by an Exchange Online application RBAC assignment to that mailbox. For Google Workspace, this means domain-wide delegation limited to the gmail.send scope for that mailbox. For Business SMTP, you authorize a dedicated mailbox to send labeled verification messages using its SMTP credentials. You may revoke this access at any time to stop further delivery.
 
 4.2 **Domains and deliverability.** You must publish the DNS verification records we provide and keep SPF, DKIM and DMARC correctly configured. Acceptance by your mail provider is not proof of delivery, inbox placement is not guaranteed, and a message that has been accepted cannot be recalled.
 
@@ -82,7 +82,7 @@ For participant and operator personal data, you are the controller and we are yo
 
 7.1 We use Together AI to draft the narrative text of simulations. Requests contain placeholders instead of participant details, as described in the [privacy notice](/legal/privacy). If the AI provider is unavailable, a built-in generator is used.
 
-7.2 Generated content is a draft. The Service checks it against your policy, including allowed themes and prohibited words and topics, but your administrators must review and approve it before use, and you are responsible for content you approve.
+7.2 Generated content is a draft. The Service generates it from your policy settings (channels, themes, prohibited words and topics, approved training domains), but those settings are advisory and do not block a scenario. Your administrators must review and approve each draft before use, and you are responsible for content you approve.
 
 7.3 We do not use Customer Data to train AI models, and we require zero data retention from our AI provider.
 
@@ -104,7 +104,7 @@ Each party will keep the other's confidential information confidential, use it o
 
 ## 11. Third-party services
 
-Your Microsoft 365 or Google Workspace tenant and your identity provider are governed by your own agreements with those providers. We are not responsible for their availability, or for what happens to a message after your provider has accepted it.
+Your Microsoft 365, Google Workspace or Business SMTP mail service and your identity provider are governed by your own agreements with those providers. We are not responsible for their availability, or for what happens to a message after your provider has accepted it.
 
 ## 12. Suspension
 

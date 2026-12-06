@@ -24,6 +24,10 @@ Service Bus Premium. Event-driven Container Apps jobs atomically claim attempts 
 tenant/provider/sender minute and campaign-hour limits in Managed Redis.
 
 Microsoft Graph and Gmail implementations share the provider-neutral email interface.
+Business SMTP supports scored Email and QR checks using a fixed verification message.
+It authenticates to an operator-enabled mail server over verified STARTTLS and records
+the submission claim before contacting the server. An interrupted claim expires to
+`unknown` so recovering a worker cannot resend the same message.
 Timeouts after submission become `unknown`, never an automatic retry. Explicit 429/5xx errors
 use bounded exponential backoff and `Retry-After`. Signed reconciliation events update known
 bounces/failures and hard-bounce suppression lists. Provider acceptance is never labelled as

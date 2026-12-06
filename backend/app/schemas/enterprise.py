@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, SecretStr, field_validator, model_validator
 
 from app.models.enums import (
     CampaignRunStatus,
@@ -73,6 +74,8 @@ class EmailConnectionCreate(BaseModel):
     sender_name: str = Field(min_length=2, max_length=255)
     customer_tenant_id: str | None = Field(default=None, max_length=255)
     delegated_subject: EmailStr | None = None
+    smtp_host: str | None = Field(default=None, max_length=253)
+    smtp_password: SecretStr | None = Field(default=None, repr=False)
     rate_limit_per_minute: int = Field(default=120, ge=1, le=2000)
 
 
@@ -86,6 +89,8 @@ class EmailConnectionRead(BaseModel):
     sender_email: EmailStr
     sender_name: str
     delegated_subject: EmailStr | None
+    smtp_host: str | None = None
+    smtp_credential_ref: str | None = None
     reconciliation_secret_ref: str | None
     scopes: list[str]
     status: ConnectionStatus
@@ -94,6 +99,10 @@ class EmailConnectionRead(BaseModel):
     last_error: str | None
     authorized_at: datetime | None
     revoked_at: datetime | None
+
+
+class EmailConnectionSetupOptions(BaseModel):
+    business_smtp_credential_mode: Literal["key_vault", "encrypted_password"]
 
 
 class ProviderReconciliationPayload(BaseModel):
@@ -183,6 +192,7 @@ class PlatformOrganizationCreate(BaseModel):
     timezone: str = Field(default="UTC", min_length=1, max_length=64)
     admin_email: EmailStr
     admin_name: str = Field(min_length=2, max_length=255)
+    send_invite_email: bool = False
 
 
 class PlatformOrganizationRead(BaseModel):
@@ -197,6 +207,7 @@ class PlatformOrganizationRead(BaseModel):
     invite_token: str | None = None
     invite_url: str | None = None
     invite_expires_at: datetime | None = None
+    invite_email_status: Literal["not_requested", "sent", "unavailable", "failed"] = "not_requested"
 
 
 class InvitationAccept(BaseModel):

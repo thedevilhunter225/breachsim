@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import smtplib
+import ssl
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from html import escape
 
 from fastapi import HTTPException, status
 
+from app.core.config import settings
 from app.models.entities import Organization
 from app.schemas.integrations import EmailIntegrationRead, EmailIntegrationUpdate
 
@@ -39,7 +41,21 @@ def update_email_integration(org: Organization, payload: EmailIntegrationUpdate)
     return org
 
 
+def fixed_lab_recipients() -> frozenset[str]:
+    return frozenset(
+        address.strip().casefold()
+        for address in settings.lab_email_fixed_recipients.split(",")
+        if address.strip()
+    )
+
+
+def lab_email_transport_available() -> bool:
+    return settings.lab_email_provider_enabled and bool(fixed_lab_recipients())
+
+
 def validate_email_delivery_setup(org: Organization) -> None:
+    if not lab_email_transport_available():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Lab email is disabled on this server")
     if not org.email_provider_enabled:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Lab email provider is disabled")
     if org.email_provider_mode != "lab":
@@ -55,9 +71,9 @@ def validate_email_delivery_setup(org: Organization) -> None:
 
 
 def ensure_recipient_allowed(org: Organization, recipient: str) -> None:
-    allowlist = {address.lower() for address in (org.smtp_recipient_allowlist or [])}
-    if recipient.lower() not in allowlist:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Recipient {recipient} is not in the lab allowlist")
+    allowlist = {address.casefold() for address in (org.smtp_recipient_allowlist or [])}
+    if recipient.casefold() not in allowlist.intersection(fixed_lab_recipients()):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Recipient is outside the lab allowlist")
 
 
 def send_lab_email(
@@ -120,6 +136,6 @@ def send_lab_email(
         message.add_attachment(content, maintype=maintype, subtype=subtype, filename=filename)
 
     with smtplib.SMTP(org.smtp_host, org.smtp_port, timeout=20) as server:
-        server.starttls()
+        server.starttls(context=ssl.create_default_context())
         server.login(org.smtp_username, org.smtp_password)
         server.send_message(message)

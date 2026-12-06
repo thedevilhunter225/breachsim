@@ -10,13 +10,16 @@ from urllib.parse import urlparse
 import qrcode
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.config import is_production_environment, settings
 from app.db.session import get_db
-from app.models.entities import Campaign, DeliveryAttempt, Employee, EventLog, LandingToken, QrAssetToken
-from app.models.enums import EventType
+from app.models.entities import Campaign, DeliveryAttempt, Employee, EventLog, LandingToken, Organization, QrAssetToken
+from app.models.enums import ConsentStatus, EmailProviderKind, EmployeeStatus, EventType
+from app.schemas.integrations import InboxTestConfirmation
+from app.services.campaign_email_test import confirm_inbox_test
 from app.services.domains import public_origin
 from app.services.events import classify_failure_reasons, create_event, resolve_scenario_for_token
 from app.services.public_tokens import parse_public_token, token_secret_matches
@@ -40,6 +43,21 @@ LANDING_DECISION_EVENT_TYPES = frozenset(
         EventType.VERIFIED_OUT_OF_BAND,
     }
 )
+
+
+class InboxTestConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: SecretStr
+
+
+@router.post("/inbox-test/confirm", response_model=InboxTestConfirmation)
+def record_inbox_test_confirmation(
+    payload: InboxTestConfirmationRequest,
+    db: Annotated[Session, Depends(get_db)],
+    response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    return InboxTestConfirmation(points=confirm_inbox_test(db, payload.token.get_secret_value()))
 
 
 class SimulationResponseRequest(BaseModel):
@@ -78,16 +96,20 @@ class TrackEventRequest(TrainingEventRequest):
     token: str = Field(min_length=20, max_length=255)
 
 
-def _load_valid_landing_token(db: Session, token: str) -> LandingToken:
+def _load_valid_landing_token(db: Session, token: str, *, for_update: bool = False) -> LandingToken:
+    query = db.query(LandingToken)
+    if for_update:
+        # Serialize simultaneous event writes for one recipient link on PostgreSQL.
+        query = query.with_for_update()
     parsed = parse_public_token(token)
     if parsed:
         public_id, secret = parsed
-        landing_token = db.query(LandingToken).filter(LandingToken.token_public_id == public_id).first()
+        landing_token = query.filter(LandingToken.token_public_id == public_id).first()
         if landing_token and not token_secret_matches(secret, landing_token.token_secret_hash):
             landing_token = None
     else:
         # Compatibility for links issued before the two-part token migration.
-        landing_token = db.query(LandingToken).filter(LandingToken.token == token).first()
+        landing_token = query.filter(LandingToken.token == token).first()
     if not landing_token:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid token")
     if landing_token.revoked_at is not None:
@@ -138,16 +160,48 @@ def _training_redirect(landing_token: LandingToken, token: str, *, entry: str) -
     return f"{origin}/training/{token}?entry={entry}"
 
 
+def _assessment_attempt(db: Session, token: LandingToken) -> DeliveryAttempt | None:
+    workspace = settings.email_qr_assessment_workspace
+    if token.landing_type not in {"email", "qr"}:
+        return None
+    # SMTP verification uses a fixed landing page for every organization.
+    verification = DeliveryAttempt.preview_payload["provider"].as_string() == EmailProviderKind.BUSINESS_SMTP.value
+    assessment_scope = or_(verification, Organization.slug == workspace) if workspace else verification
+    return (
+        db.query(DeliveryAttempt)
+        .join(Campaign, Campaign.id == DeliveryAttempt.campaign_id)
+        .join(Organization, Organization.id == Campaign.organization_id)
+        .filter(
+            assessment_scope,
+            DeliveryAttempt.id == token.delivery_attempt_id,
+            Campaign.id == token.campaign_id,
+            DeliveryAttempt.employee_id == token.employee_id,
+        )
+        .first()
+    )
+
+
 def _record_entry_event(db: Session, landing_token: LandingToken, event_type: EventType) -> None:
+    assessment = _assessment_attempt(db, landing_token)
+    if assessment is not None and assessment.sandbox_mode:
+        return
     existing = db.query(EventLog).filter(
         EventLog.landing_token_id == landing_token.id,
         EventLog.event_type == event_type,
     ).first()
     if existing:
         return
-    employee = db.query(Employee).filter(Employee.id == landing_token.employee_id).first()
+    employee = db.query(Employee).filter(Employee.id == landing_token.employee_id).with_for_update().first()
     if not employee:
         return
+    smtp_verification = assessment is not None and assessment.preview_payload.get("provider") == EmailProviderKind.BUSINESS_SMTP.value
+    if smtp_verification:
+        organization = db.get(Organization, employee.organization_id)
+        if (
+            employee.status != EmployeeStatus.ACTIVE or employee.consent_status != ConsentStatus.CONSENTED
+            or not organization or organization.suspended_at
+        ):
+            return
     scenario = resolve_scenario_for_token(db, landing_token)
     event = create_event(
         db,
@@ -158,10 +212,10 @@ def _record_entry_event(db: Session, landing_token: LandingToken, event_type: Ev
         landing_token_id=landing_token.id,
         event_type=event_type,
         channel=scenario.channel if scenario else None,
-        metadata={"source": "server_redirect"},
+        metadata={"source": "server_redirect", "exercise_type": "delivery_verification"} if smtp_verification else {"source": "server_redirect"},
     )
     reason_codes = classify_failure_reasons(event_type, scenario)
-    if event_type in {EventType.CLICKED_LINK, EventType.SCANNED_QR}:
+    if assessment is None and event_type in {EventType.CLICKED_LINK, EventType.SCANNED_QR}:
         assign_micro_training(
             db,
             employee=employee,
@@ -212,7 +266,7 @@ def get_qr_asset(token: str, request: Request, db: Annotated[Session, Depends(ge
 
 @router.get("/q/{token}", include_in_schema=False)
 def open_qr_link(token: str, request: Request, db: Annotated[Session, Depends(get_db)]):
-    landing_token = _load_valid_landing_token(db, token)
+    landing_token = _load_valid_landing_token(db, token, for_update=True)
     _validate_landing_host(request, landing_token)
     if landing_token.landing_type != "qr":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid QR link")
@@ -223,7 +277,7 @@ def open_qr_link(token: str, request: Request, db: Annotated[Session, Depends(ge
 
 @router.get("/l/{token}", include_in_schema=False)
 def open_email_link(token: str, request: Request, db: Annotated[Session, Depends(get_db)]):
-    landing_token = _load_valid_landing_token(db, token)
+    landing_token = _load_valid_landing_token(db, token, for_update=True)
     _validate_landing_host(request, landing_token)
     if landing_token.landing_type != "email":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid email link")
@@ -236,6 +290,20 @@ def open_email_link(token: str, request: Request, db: Annotated[Session, Depends
 def get_training_page(token: str, request: Request, db: Annotated[Session, Depends(get_db)]):
     landing_token = _load_valid_landing_token(db, token)
     _validate_landing_host(request, landing_token)
+    assessment = _assessment_attempt(db, landing_token)
+    if assessment is not None:
+        # Older messages open the page directly. Reuse the validated entry
+        # redirect without treating a read of this API as a recipient click.
+        entry_path = None
+        if not assessment.sandbox_mode and not landing_token.token_public_id:
+            route = "q" if landing_token.landing_type == "qr" else "l"
+            entry_path = f"/{route}/{token}"
+        return {
+            "assessment_only": True,
+            "sandbox_preview": assessment.sandbox_mode,
+            "landing_type": landing_token.landing_type,
+            "assessment_entry_path": entry_path,
+        }
     delivery_attempt = db.query(DeliveryAttempt).filter(DeliveryAttempt.id == landing_token.delivery_attempt_id).first()
     campaign = db.query(Campaign).filter(Campaign.id == landing_token.campaign_id).first()
     scenario = resolve_scenario_for_token(db, landing_token)
@@ -283,7 +351,7 @@ def track_training_event(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ):
-    landing_token = _load_valid_landing_token(db, token)
+    landing_token = _load_valid_landing_token(db, token, for_update=True)
     _validate_landing_host(request, landing_token)
     event_type = payload.event_type
     if event_type not in LANDING_ENTRY_EVENT_TYPES | LANDING_DECISION_EVENT_TYPES:
@@ -291,6 +359,10 @@ def track_training_event(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="This event is recorded only by a trusted server-side source",
         )
+    if _assessment_attempt(db, landing_token) is not None:
+        # Only the server entry redirect records an assessment. An old browser
+        # tab or sandbox preview must never add a second risk signal or a lesson.
+        return {"recorded": False, "assignment_id": None, "reason_codes": []}
     if event_type in LANDING_ENTRY_EVENT_TYPES:
         existing = (
             db.query(EventLog)
@@ -317,7 +389,7 @@ def track_training_event(
                     "recorded_decision": _decision_payload(recorded),
                 },
             )
-    employee = db.query(Employee).filter(Employee.id == landing_token.employee_id).first()
+    employee = db.query(Employee).filter(Employee.id == landing_token.employee_id).with_for_update().first()
     scenario = resolve_scenario_for_token(db, landing_token)
     event = create_event(
         db,
