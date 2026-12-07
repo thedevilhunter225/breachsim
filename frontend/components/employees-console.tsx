@@ -102,7 +102,12 @@ export function EmployeesConsole() {
     if (!session) return;
     if (editingEmployeeId) {
       const reportEmployeeId = editingEmployeeId;
+      const previousEmployeeCode = employees.find((employee) => employee.id === editingEmployeeId)?.employee_id;
+      const employeeCodeChanged = form.employee_id !== previousEmployeeCode;
+      const nextEmployeeCode = form.employee_id.trim();
+      if (employeeCodeChanged && !nextEmployeeCode) throw new Error("Employee ID is required.");
       await updateEmployee(session.access_token, editingEmployeeId, {
+        ...(employeeCodeChanged ? { employee_id: nextEmployeeCode } : {}),
         full_name: form.full_name,
         email: form.email,
         phone: form.phone || null,
@@ -284,7 +289,7 @@ export function EmployeesConsole() {
                     Create at least one department first. Employee onboarding stays disabled until a department exists.
                   </div>
                 ) : null}
-                <input value={form.employee_id} onChange={(event) => setForm({ ...form, employee_id: event.target.value })} placeholder="Employee ID" aria-label="Employee ID" disabled={Boolean(editingEmployeeId)} className="rounded-lg border border-ink/10 bg-white px-3 py-2.5 outline-none disabled:bg-sand disabled:text-slate" />
+                <input value={form.employee_id} onChange={(event) => setForm({ ...form, employee_id: event.target.value })} placeholder="Employee ID" aria-label="Employee ID" className="rounded-lg border border-ink/10 bg-white px-3 py-2.5 outline-none" />
                 <input value={form.full_name} onChange={(event) => setForm({ ...form, full_name: event.target.value })} placeholder="Full name" aria-label="Full name" className="rounded-lg border border-ink/10 bg-white px-3 py-2.5 outline-none" />
                 <input value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="Email address" aria-label="Email address" className="rounded-lg border border-ink/10 bg-white px-3 py-2.5 outline-none" />
                 <input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} placeholder="Phone number" aria-label="Phone number" className="rounded-lg border border-ink/10 bg-white px-3 py-2.5 outline-none" />

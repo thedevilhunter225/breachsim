@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import require_operator, require_roles
@@ -269,12 +270,25 @@ def update_employee(
     employee = db.query(Employee).filter(Employee.id == employee_id, Employee.organization_id == user.organization_id).first()
     if not employee:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found")
-    for key, value in payload.model_dump(exclude_none=True).items():
+    changes = payload.model_dump(exclude_none=True)
+    changed_fields = sorted(changes)
+    new_employee_id = changes.pop("employee_id", employee.employee_id)
+    if new_employee_id != employee.employee_id:
+        employee.employee_id = new_employee_id
+        try:
+            db.flush([employee])
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This employee ID is already in use in your organization",
+            ) from exc
+    for key, value in changes.items():
         setattr(employee, key, value)
     if payload.email is not None:
         employee.email_blind_index = blind_index(str(payload.email), namespace="employee-email")
     build_context_profile(db, employee)
-    audit_log(db, organization_id=user.organization_id, user_id=user.id, action="employee.update", resource_type="employee", resource_id=str(employee.id), details={"changed_fields": sorted(payload.model_dump(exclude_none=True))})
+    audit_log(db, organization_id=user.organization_id, user_id=user.id, action="employee.update", resource_type="employee", resource_id=str(employee.id), details={"changed_fields": changed_fields})
     db.commit()
     db.refresh(employee)
     return serialize_employee(employee)
