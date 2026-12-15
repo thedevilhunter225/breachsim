@@ -18,13 +18,12 @@ def test_existing_dotenv_discards_retired_provider_key(tmp_path):
     assert "retired_opencode_key" not in settings.model_dump()
 
 
-def test_employee_outside_fixed_inbox_uses_regular_scenario_generator(client, admin_headers, monkeypatch):
+def test_without_a_model_key_the_template_writer_is_used(client, admin_headers, monkeypatch):
     employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
     settings = scenario_service.settings
     monkeypatch.setattr(settings, "environment", "development")
-    monkeypatch.setattr(settings, "lab_campaign_test_ai_required", True)
-    monkeypatch.setattr(settings, "lab_campaign_test_organization_slug", settings.demo_org_slug)
-    monkeypatch.setattr(settings, "lab_email_fixed_recipients", "another-inbox@example.invalid")
+    monkeypatch.setattr(settings, "lab_campaign_test_ai_required", False)
+    monkeypatch.setattr(settings, "ou_api_key", None)
     monkeypatch.setattr(
         scenario_service, "generate_training_ai_scenario", lambda **kwargs: pytest.fail("Unexpected inbox test"),
     )
@@ -33,6 +32,36 @@ def test_employee_outside_fixed_inbox_uses_regular_scenario_generator(client, ad
     })
     assert response.status_code == 201, response.text
     assert response.json()["latest_version"]["rationale_metadata"].get("delivery_scope") != "inbox_test"
+
+
+def test_any_employee_uses_the_model_once_a_key_is_configured(client, admin_headers, monkeypatch):
+    employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
+    settings = scenario_service.settings
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "lab_campaign_test_ai_required", False)
+    monkeypatch.setattr(settings, "ou_api_key", SecretStr("ou-test"))
+    monkeypatch.setattr(settings, "lab_email_fixed_recipients", "another-inbox@example.invalid")
+    seen = []
+    body = "Hi {{first_name}},\n\nA fictional register entry is waiting on you today."
+
+    def provider(request):
+        seen.append(json.loads(json.loads(request.content)["messages"][1]["content"]))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"body": body})}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as http:
+        monkeypatch.setattr(
+            scenario_service,
+            "generate_training_ai_scenario",
+            lambda **kwargs: training_ai.generate_training_ai_scenario(**kwargs, client=http),
+        )
+        response = client.post("/api/v1/scenarios/generate", headers=admin_headers, json={
+            "employee_id": employee["id"], "channel": "email", "theme": "invoice/payment approval",
+            "difficulty_level": "medium", "prompt_instructions": "Mention invoice INV-4471 for 2,480 USD.",
+        })
+    assert response.status_code == 201, response.text
+    assert seen[0]["writing_instructions"] == "Mention invoice INV-4471 for 2,480 USD."
+    assert seen[0]["theme"] == "invoice/payment approval"
+    assert response.json()["latest_version"]["rationale_metadata"]["provider"] == "openuncensored"
 
 
 def test_invalid_inbox_body_is_rejected_without_a_second_request(client, admin_headers, monkeypatch):
@@ -50,7 +79,7 @@ def test_invalid_inbox_body_is_rejected_without_a_second_request(client, admin_h
     def provider(request):
         assert request.url.host == "api.openuncensored.com"
         call = json.loads(request.content)
-        assert call["model"] == "inkling-2-mini-uncensored"
+        assert call["model"] == "glm-5.3-flash-uncensored"
         data = json.loads(call["messages"][1]["content"])
         assert employee["email"] not in request.content.decode()
         assert employee["full_name"] not in request.content.decode()
@@ -146,7 +175,7 @@ def test_fixed_inbox_generation_uses_one_request(client, admin_headers, auditor_
     def compose(request):
         assert request.url.host == generator_host
         call = json.loads(request.content)
-        assert call["model"] == "inkling-2-mini-uncensored"
+        assert call["model"] == "glm-5.3-flash-uncensored"
         data = json.loads(call["messages"][1]["content"])
         draft_calls.append(data["channel"])
         assert data["writing_instructions"] == payload["prompt_instructions"]
@@ -168,8 +197,8 @@ def test_fixed_inbox_generation_uses_one_request(client, admin_headers, auditor_
     version = response.json()["latest_version"]
     metadata = version["rationale_metadata"]
     assert metadata["provider"] == "openuncensored"
-    assert metadata["model"] == "inkling-2-mini-uncensored"
-    assert metadata["copy_version"] == 3 and metadata["prompt_revision"] == "inbox-body-5"
+    assert metadata["model"] == "glm-5.3-flash-uncensored"
+    assert metadata["copy_version"] == 3 and metadata["prompt_revision"] == "inbox-body-6"
     assert metadata["delivery_scope"] == "inbox_test"
     assert "review_model" not in metadata and "review_provider" not in metadata
     assert version["body_copy"] == notice

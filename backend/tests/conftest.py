@@ -12,6 +12,9 @@ os.environ["FRONTEND_BASE_URL"] = "http://localhost:3000"
 os.environ["SEED_DEMO_CONTENT"] = "true"
 os.environ["SECRET_KEY"] = "breachsim-test-signing-key-32-bytes-minimum"
 os.environ["AI_PROVIDER"] = "rule_based"
+# Keep the suite off the network: drafts fall back to the template writer and the
+# routing tests opt into the model themselves.
+os.environ["OU_API_KEY"] = ""
 
 import pytest
 from fastapi.testclient import TestClient

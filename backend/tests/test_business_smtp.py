@@ -146,11 +146,12 @@ def test_disconnect_after_submission_is_ambiguous_and_secret_stays_private(smtp_
     custom = EmailEnvelope(recipient=config["sender_email"], sender_email=config["sender_email"],
                            sender_name="Test", subject="Calendar", text_body="Meeting", html_body="<p>Meeting</p>",
                            idempotency_key="unused")
-    with pytest.raises(ProviderError):
-        provider.send(custom)
+    # A campaign draft is submitted as-is; only the connection health probe needs the notice.
+    assert provider.send(custom).accepted
     with pytest.raises(ProviderError):
         provider.send_verification(config["sender_email"], landing_url="https://example.org/arbitrary")
-    session.login.assert_not_called()
+    # The rejected destination is caught before a session is opened.
+    assert session.login.call_count == 1
     session.send_message.side_effect = smtplib.SMTPServerDisconnected(config["smtp_password"])
     with pytest.raises(ProviderError) as error:
         provider.send_verification(config["sender_email"])
@@ -186,7 +187,6 @@ def test_verified_campaign_delivery_and_tracking(client, admin_headers, monkeypa
     with SessionLocal() as db:
         version = db.get(Campaign, uuid.UUID(campaign)).scenario_links[0].scenario.versions[-1]
         original_subject = version.subject
-        original_body = version.body_copy
     headers = {**admin_headers, "Idempotency-Key": f"verify-{uuid.uuid4()}"}
     run_path = f"/api/v1/campaigns/{campaign}/runs"
     run = client.post(run_path, headers=headers, json={})
@@ -197,10 +197,13 @@ def test_verified_campaign_delivery_and_tracking(client, admin_headers, monkeypa
     message = session.send_message.call_args.args[0]
     assert str(message["To"]) == employee["email"]
     assert config["sender_email"] in str(message["From"])
-    assert str(message["Subject"]) == "BreachSim delivery verification"
-    assert original_subject != str(message["Subject"])
+    # The approved draft is what lands in the mailbox, not a fixed verification notice.
+    assert str(message["Subject"]) == original_subject
     html = message.get_body(preferencelist=("html",)).get_content()
-    assert original_body not in html
+    greeting = f"Hi {employee['full_name'].split()[0]},"
+    assert greeting in html
+    plain = message.get_body(preferencelist=("plain",)).get_content()
+    assert greeting in plain
     entry_url = re.search(r'href="([^"]+)"', html).group(1)
     assert urlsplit(entry_url).hostname == landing_domain["hostname"]
     if channel == "qr":
@@ -212,7 +215,10 @@ def test_verified_campaign_delivery_and_tracking(client, admin_headers, monkeypa
     with SessionLocal() as db:
         preview = db.query(DeliveryAttempt).filter_by(campaign_id=uuid.UUID(campaign)).one().preview_payload
         assert preview["subject"] == str(message["Subject"])
-        assert preview["body_text"] in html and preview["cta_text"] in html
+        # A QR message carries the code instead of a button.
+        assert ("Scan the QR code" if channel == "qr" else preview["cta_text"]) in html
+        assert "Reference:" in html
+        assert preview["body_text"].split("\n")[0] == "Hi {{first_name}},"
         assert entry_url not in str(preview) and employee["email"] not in str(preview)
         assert db.get(Employee, uuid.UUID(employee["id"])).risk_score == 0
     for _ in range(2):

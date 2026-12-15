@@ -33,6 +33,7 @@ from app.models.entities import (
     ScenarioVersion,
 )
 from app.models.enums import ConnectionStatus, DeliveryStatus, EventType
+from app.services.campaign_approvals import require_campaign_delivery_scope
 from app.services.scoring import WEIGHTS
 from tests.conftest import login
 
@@ -153,18 +154,26 @@ def test_inbox_test_copy_keeps_its_delivery_scope(client, admin_headers, monkeyp
 
     monkeypatch.setattr("app.services.delivery._outbound_available", lambda *args: True)
     headers = {**admin_headers, "Idempotency-Key": f"inbox-{uuid.uuid4()}"}
-    for route in ("runs", "deliver"):
-        response = client.post(f"/api/v1/campaigns/{campaign_id}/{route}", headers=headers, json={})
-        assert response.status_code == 409, response.text
-        assert "configured test inbox" in response.json()["detail"]
-
+    scheduled = client.post(f"/api/v1/campaigns/{campaign_id}/runs", headers=headers, json={})
+    # The run path needs a worker connection, but no longer the inbox scope.
+    assert scheduled.status_code == 409 and "healthy email connection" in scheduled.json()["detail"]
+    delivered = client.post(f"/api/v1/campaigns/{campaign_id}/deliver", headers=headers, json={})
+    assert delivered.status_code == 200, delivered.text
     with SessionLocal() as db:
         campaign = db.get(Campaign, uuid.UUID(campaign_id))
-        assert not db.query(DeliveryAttempt).filter_by(campaign_id=campaign.id).count()
-        campaign.sandbox_mode = True
-        db.commit()
-    preview = client.post(f"/api/v1/campaigns/{campaign_id}/runs", headers=headers, json={})
-    assert preview.status_code == 202, preview.text
+        scenario = db.get(Scenario, campaign.scenario_links[0].scenario_id)
+        expected = db.get(ScenarioVersion, scenario.current_version_id).body_copy
+    assert delivered.json()[0]["preview_payload"]["body_copy"] == expected
+
+
+def test_inbox_test_scope_no_longer_blocks_launch():
+    version = ScenarioVersion(
+        body_copy="Hi {{first_name}},\n\nSample copy.", rationale_metadata={"delivery_scope": "inbox_test"},
+    )
+    require_campaign_delivery_scope(version)
+    version.body_copy = "   "
+    with pytest.raises(HTTPException):
+        require_campaign_delivery_scope(version)
 
 
 def _fresh_tracking_pair(client, admin_headers):

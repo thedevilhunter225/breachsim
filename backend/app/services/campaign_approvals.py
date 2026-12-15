@@ -20,8 +20,13 @@ def require_campaign_approval(campaign: Campaign) -> None:
 
 
 def require_campaign_delivery_scope(version: ScenarioVersion) -> None:
-    if (version.rationale_metadata or {}).get("delivery_scope") == "inbox_test":
+    """The draft must carry message copy; the inbox-test scope no longer blocks live sends.
+
+    Model drafts are written for real inboxes too, so ``delivery_scope`` is
+    informational. A version approved with nothing but an empty body is not.
+    """
+    if not (version.body_copy or "").strip():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This draft was reviewed for the configured test inbox. Send it from the inbox test preview.",
+            detail="The approved draft has no message body. Regenerate or edit it before launch.",
         )

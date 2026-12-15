@@ -32,10 +32,11 @@ TRAINING_AI_THEMES = frozenset(DEFAULT_POLICY["allowed_themes"])
 LEGACY_GLM_MODEL = "glm-5.3-flash"
 _LEGACY_GLM_PAIR = ("opencode-go", LEGACY_GLM_MODEL)
 _OPENUNCENSORED = _Provider(
-    "openuncensored", "OpenUncensored", "inkling-2-mini-uncensored",
+    "openuncensored", "OpenUncensored", "glm-5.3-flash-uncensored",
     "https://api.openuncensored.com/v1/chat/completions",
 )
-_INKLING_PAIR = (_OPENUNCENSORED.code, _OPENUNCENSORED.model)
+_GLM_UNCENSORED_PAIR = (_OPENUNCENSORED.code, _OPENUNCENSORED.model)
+_INKLING_PAIR = (_OPENUNCENSORED.code, "inkling-2-mini-uncensored")
 _ARCHIVED_DEEPSEEK_PAIR = (_OPENUNCENSORED.code, "deepseek-v4.1-flash-1017-uncensored")
 logger = logging.getLogger(__name__)
 _GENERATION_BUDGET = 55.0
@@ -388,7 +389,8 @@ _NOTICE_LABEL = "BreachSim simulation\n\n"
 _REVIEWED_BODY_REVISION = "inbox-body-2"
 _STRICT_BODY_REVISION = "inbox-body-3"
 _ARCHIVED_BODY_REVISION = "inbox-body-4"
-_BODY_REVISION = "inbox-body-5"
+_INKLING_BODY_REVISION = "inbox-body-5"
+_BODY_REVISION = "inbox-body-6"
 # Earlier single-call drafts used this exact structure. Keep it to verify their saved copies.
 _GREETINGS = ("Hi", "Hello", "Dear")
 _EXERCISE_OPENINGS = ("In this fictional exercise,", "In this BreachSim training exercise,")
@@ -427,6 +429,10 @@ _DESTINATION = re.compile(
     r"\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}\b|(?:\d[ ().+-]*){7}|[<>{}\[\]]",
     re.I,
 )
+#: Substituted by ``personalize_locally`` when the message is rendered. The draft
+#: prompt asks for {{department}} in the sign-off, so braces from these are not
+#: treated as a stray destination or markup.
+_BODY_PLACEHOLDERS = ("{{first_name}}", "{{department}}", "{{company_name}}", "{{full_name}}")
 _DISCLOSURE = re.compile(r"\b(?:awareness|training|educational)\b", re.I)
 _EXERCISE_CONTEXT = re.compile(r"\b(?:fictional|simulation|simulated|exercise|inbox test|mock email|training)\b", re.I)
 
@@ -434,7 +440,9 @@ _EXERCISE_CONTEXT = re.compile(r"\b(?:fictional|simulation|simulated|exercise|in
 def _valid_inbox_text(body: str) -> bool:
     if not isinstance(body, str) or not 20 <= len(body) <= 4000 or body.count("{{first_name}}") != 1:
         return False
-    text = unicodedata.normalize("NFKC", body.replace("{{first_name}}", ""))
+    text = unicodedata.normalize("NFKC", body)
+    for placeholder in _BODY_PLACEHOLDERS:
+        text = text.replace(placeholder, "")
     if any(ch not in "\n\t" and unicodedata.category(ch).startswith("C") for ch in text):
         return False
     return not _DESTINATION.search(text)
@@ -452,7 +460,10 @@ def _inbox_copy_digest(
     # OpenCode-only records predate inclusion of model identities in the digest.
     if generator != _LEGACY_GLM_PAIR:
         fields.extend((*generator, *reviewer))
-    if revision in (_BODY_REVISION, _ARCHIVED_BODY_REVISION, _STRICT_BODY_REVISION, _REVIEWED_BODY_REVISION):
+    if revision in (
+        _BODY_REVISION, _INKLING_BODY_REVISION, _ARCHIVED_BODY_REVISION, _STRICT_BODY_REVISION,
+        _REVIEWED_BODY_REVISION,
+    ):
         fields.append(revision)
     serialized = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(serialized).hexdigest()
@@ -465,7 +476,10 @@ def verified_inbox_copy_matches(*, metadata, theme, channel, difficulty, subject
     generator = (metadata.get("provider"), metadata.get("model"))
     reviewer = (metadata.get("review_provider"), metadata.get("review_model"))
     revision = metadata.get("prompt_revision")
-    if revision in (_BODY_REVISION, _ARCHIVED_BODY_REVISION):
+    if revision == _BODY_REVISION:
+        if (generator, reviewer) != (_GLM_UNCENSORED_PAIR, (None, None)):
+            return False
+    elif revision in (_INKLING_BODY_REVISION, _ARCHIVED_BODY_REVISION):
         if (generator, reviewer) != (_INKLING_PAIR, (None, None)):
             return False
     elif revision == _STRICT_BODY_REVISION:
@@ -494,11 +508,11 @@ def verified_inbox_copy_matches(*, metadata, theme, channel, difficulty, subject
         or not isinstance(body, str)
     ):
         return False
-    if revision != _BODY_REVISION and (
+    if revision not in (_BODY_REVISION, _INKLING_BODY_REVISION) and (
         subject != f"[BreachSim Training] {theme.capitalize()}" or cta_text != "Open test page"
     ):
         return False
-    if revision == _BODY_REVISION:
+    if revision in (_BODY_REVISION, _INKLING_BODY_REVISION):
         if subject != _inbox_subject(theme, difficulty) or cta_text != _INBOX_CTA.get(theme, "Open page"):
             return False
         if not _valid_fictional_inbox_text(body):
@@ -518,7 +532,11 @@ def verified_inbox_copy_matches(*, metadata, theme, channel, difficulty, subject
     elif not _valid_inbox_text(body) or not _DISCLOSURE.search(body[:400]):
         return False
     digest = _inbox_copy_digest(theme, channel, difficulty, subject, body, cta_text, generator, reviewer, revision)
-    key = "body_sha256" if revision in (_BODY_REVISION, _ARCHIVED_BODY_REVISION, _STRICT_BODY_REVISION) else "reviewed_copy_sha256"
+    key = (
+        "body_sha256"
+        if revision in (_BODY_REVISION, _INKLING_BODY_REVISION, _ARCHIVED_BODY_REVISION, _STRICT_BODY_REVISION)
+        else "reviewed_copy_sha256"
+    )
     return metadata.get(key) == digest
 
 
@@ -670,7 +688,7 @@ def generate_training_ai_scenario(
             "copy_version": 3,
             "prompt_revision": _BODY_REVISION,
             "body_sha256": _inbox_copy_digest(
-                theme, channel, difficulty, subject, body, cta, _INKLING_PAIR, (None, None), _BODY_REVISION
+                theme, channel, difficulty, subject, body, cta, _GLM_UNCENSORED_PAIR, (None, None), _BODY_REVISION
             ),
         },
         "detected_persuasion_triggers": [],

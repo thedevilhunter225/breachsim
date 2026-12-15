@@ -5,12 +5,11 @@ from datetime import datetime, timezone
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.core.config import is_production_environment, settings
+from app.core.config import settings
 from app.models.entities import Campaign, CampaignScenario, Employee, Organization, Scenario, ScenarioVersion
 from app.models.enums import CampaignStatus, Channel, ScenarioStatus
 from app.schemas.scenarios import ScenarioEditRequest, ScenarioGenerateRequest
 from app.services.audit import audit_log
-from app.services.email_integration import fixed_lab_recipients
 from app.services.llm import (
     LLMProvider,
     LLMProviderError,
@@ -31,17 +30,18 @@ from app.services.training_ai import (
 )
 
 
-def _requires_training_ai(organization: Organization | None, employee: Employee, channel: Channel) -> bool:
-    recipients = fixed_lab_recipients()
-    return (
-        settings.lab_campaign_test_ai_required
-        and not is_production_environment(settings.environment)
-        and channel in {Channel.EMAIL, Channel.QR}
-        and organization is not None
-        and organization.slug == settings.lab_campaign_test_organization_slug
-        and len(recipients) == 1
-        and (employee.email or "").casefold() in recipients
-    )
+def _requires_training_ai(channel: Channel, theme: str) -> bool:
+    """Inbox drafts are written by the model whenever one is configured.
+
+    The lab switch only forces the path so a missing key surfaces as an error
+    instead of quietly falling back to the template writer.
+    """
+    if channel not in {Channel.EMAIL, Channel.QR} or theme not in TRAINING_AI_THEMES:
+        return False
+    if settings.lab_campaign_test_ai_required:
+        return True
+    key = settings.ou_api_key
+    return key is not None and bool(key.get_secret_value().strip())
 
 
 def generate_scenario(db: Session, *, request: ScenarioGenerateRequest, actor, llm_provider: LLMProvider | None = None) -> Scenario:
@@ -86,7 +86,7 @@ def generate_scenario(db: Session, *, request: ScenarioGenerateRequest, actor, l
         persona=to_context(persona, disclosure_text=organization.impersonation_disclosure_text if organization else None),
         disclosure_text=organization.impersonation_disclosure_text if organization else None,
     )
-    if _requires_training_ai(organization, employee, request.channel):
+    if _requires_training_ai(request.channel, request.theme):
         if request.theme not in TRAINING_AI_THEMES:
             raise HTTPException(status_code=400, detail="Choose a supported theme for the AI training draft")
         try:

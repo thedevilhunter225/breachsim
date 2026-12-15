@@ -329,7 +329,7 @@ def test_campaign_inbox_tests_use_fixed_sender_recipient_and_confirmation_link(c
     def model_response(request):
         assert request.url.host == "api.openuncensored.com"
         call = json.loads(request.content)
-        assert call["model"] == "inkling-2-mini-uncensored"
+        assert call["model"] == "glm-5.3-flash-uncensored"
         context = json.loads(call["messages"][1]["content"])
         draft_calls.append(context["writing_instructions"])
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"body": notice})}}]})
@@ -406,3 +406,28 @@ def test_campaign_inbox_tests_use_fixed_sender_recipient_and_confirmation_link(c
     assert client.get(f"{path}/result", headers=admin_headers).json()["status"] == "expired"
     assert client.post(confirm_path, json={"token": tokens[-1]}).status_code == 410
     assert client.post(path, headers=admin_headers).status_code == 409
+
+
+def test_built_in_generator_copy_is_accepted_for_inbox_tests():
+    """The realistic template writer describes its copy; it no longer carries a lesson digest."""
+    scenario = Scenario(
+        title="Invoice training", theme="invoice/payment approval", channel=Channel.EMAIL,
+        difficulty_level=DifficultyLevel.HIGH,
+    )
+    metadata = {
+        "provider": "rule-based", "model": "deterministic-template-v1", "theme": scenario.theme,
+        "channel": scenario.channel.value, "difficulty_level": scenario.difficulty_level.value,
+    }
+    version = ScenarioVersion(
+        subject="Payment approval needed before the 4pm run",
+        body_copy="Hi {{first_name}},\n\nAn invoice came in for your queue this morning.",
+        cta_text="Review invoice", rationale_metadata=dict(metadata),
+    )
+    assert campaign_email_test._test_copy_is_valid(version, scenario)
+    # An approved but emptied version cannot supply a message body.
+    version.body_copy = "   "
+    assert not campaign_email_test._test_copy_is_valid(version, scenario)
+    version.body_copy = "Hi {{first_name}}, the invoice is waiting."
+    # Copy moved onto another theme was written for something else.
+    scenario.theme = "password reset"
+    assert not campaign_email_test._test_copy_is_valid(version, scenario)

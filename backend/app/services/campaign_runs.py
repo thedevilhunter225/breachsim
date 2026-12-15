@@ -50,13 +50,6 @@ from app.services.audit import audit_log
 from app.services.campaign_approvals import require_campaign_approval, require_campaign_delivery_scope
 from app.services.domains import ensure_platform_landing_domain, public_origin
 from app.services.email_providers import EmailEnvelope, ProviderError, provider_for_connection
-from app.services.email_providers.business_smtp import (
-    VERIFICATION_BODY,
-    VERIFICATION_CTA,
-    VERIFICATION_SENDER_NAME,
-    VERIFICATION_SUBJECT,
-    BusinessSmtpProvider,
-)
 from app.services.email_rendering import render_campaign_email
 from app.services.events import create_event
 from app.services.policy_engine import get_or_create_policy
@@ -281,11 +274,6 @@ def create_campaign_run(
     now = datetime.now(timezone.utc)
     run_status = CampaignRunStatus.SCHEDULED if schedule and schedule > now else CampaignRunStatus.QUEUED
     snapshot = _scenario_snapshot(version, scenario)
-    if smtp_verification:
-        snapshot.update(
-            subject=VERIFICATION_SUBJECT, body_copy=VERIFICATION_BODY, cta_text=VERIFICATION_CTA,
-            landing_page_copy=None, content_source="business_smtp_verification",
-        )
     run = CampaignRun(
         id=uuid.uuid4(),
         organization_id=org.id,
@@ -395,13 +383,11 @@ def create_campaign_run(
             preview_payload={
                 "schema_version": 2,
                 "subject": snapshot["subject"],
-                **({
-                    "provider": EmailProviderKind.BUSINESS_SMTP.value,
-                    "body_text": VERIFICATION_BODY,
-                    "cta_text": VERIFICATION_CTA,
-                    "sender_name": VERIFICATION_SENDER_NAME,
-                    "sender_email": connection.sender_email,
-                } if smtp_verification else {}),
+                "body_text": snapshot["body_copy"],
+                "cta_text": snapshot["cta_text"],
+                "provider": connection.provider.value if connection else None,
+                "sender_name": connection.sender_name if connection else None,
+                "sender_email": connection.sender_email if connection else None,
                 "delivery_format": "remote_inline_qr" if campaign.channel == Channel.QR else "html_and_text",
                 "landing_hostname": landing_domain.hostname,
                 "suppression_code": suppression_code,
@@ -715,18 +701,15 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
         _refresh_run_counts(db, run)
         db.commit()
     try:
-        if smtp_verification:
-            result = BusinessSmtpProvider(connection).send_verification(recipient, landing_url, qr_image_url)
-        else:
-            rendered = render_campaign_email(
-                employee=employee, organization=org, branding_snapshot=run.branding_snapshot,
-                scenario_snapshot=run.scenario_snapshot, landing_url=landing_url, qr_image_url=qr_image_url,
-            )
-            result = provider_for_connection(connection).send(EmailEnvelope(
-                recipient=recipient, sender_email=connection.sender_email, sender_name=connection.sender_name,
-                subject=rendered.subject, text_body=rendered.text_body, html_body=rendered.html_body,
-                idempotency_key=attempt.idempotency_key or str(attempt.id), headers={"X-BreachSim-Run-ID": str(run.id)},
-            ))
+        rendered = render_campaign_email(
+            employee=employee, organization=org, branding_snapshot=run.branding_snapshot,
+            scenario_snapshot=run.scenario_snapshot, landing_url=landing_url, qr_image_url=qr_image_url,
+        )
+        result = provider_for_connection(connection).send(EmailEnvelope(
+            recipient=recipient, sender_email=connection.sender_email, sender_name=connection.sender_name,
+            subject=rendered.subject, text_body=rendered.text_body, html_body=rendered.html_body,
+            idempotency_key=attempt.idempotency_key or str(attempt.id), headers={"X-BreachSim-Run-ID": str(run.id)},
+        ))
     except ProviderError as exc:
         attempt.next_attempt_at = None
         attempt.retry_count += 1

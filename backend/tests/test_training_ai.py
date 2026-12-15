@@ -47,7 +47,7 @@ def ai_settings(monkeypatch):
      "Dear {{first_name}},\n\nFor this fictional training example, the sample record was reviewed.\n\n"
      "The status is recorded in the exercise register."),
 ])
-def test_one_inkling_call_preserves_body_and_keeps_identifiers_local(ai_settings, channel, difficulty, department, notice):
+def test_one_model_call_preserves_body_and_keeps_identifiers_local(ai_settings, channel, difficulty, department, notice):
     sent = []
 
     def respond(request):
@@ -55,7 +55,7 @@ def test_one_inkling_call_preserves_body_and_keeps_identifiers_local(ai_settings
         assert sent == ["https://api.openuncensored.com/v1/chat/completions"]
         assert request.headers["Authorization"] == "Bearer ou-test"
         envelope = json.loads(request.content)
-        assert envelope["model"] == "inkling-2-mini-uncensored"
+        assert envelope["model"] == "glm-5.3-flash-uncensored"
         assert envelope["response_format"] == {"type": "json_object"}
         assert envelope["stream"] is False
         assert [m["role"] for m in envelope["messages"]] == ["system", "user"]
@@ -76,8 +76,8 @@ def test_one_inkling_call_preserves_body_and_keeps_identifiers_local(ai_settings
         )
     assert draft["body_copy"] == notice
     meta = draft["rationale_metadata"]
-    assert (meta["copy_version"], meta["prompt_revision"]) == (3, "inbox-body-5")
-    assert (meta["provider"], meta["model"]) == ("openuncensored", "inkling-2-mini-uncensored")
+    assert (meta["copy_version"], meta["prompt_revision"]) == (3, "inbox-body-6")
+    assert (meta["provider"], meta["model"]) == ("openuncensored", "glm-5.3-flash-uncensored")
     assert "review_provider" not in meta and "review_model" not in meta
     assert meta["body_sha256"] and "reviewed_copy_sha256" not in meta
     assert meta["delivery_scope"] == "inbox_test" and meta["training_only"] is True
@@ -87,6 +87,7 @@ def test_one_inkling_call_preserves_body_and_keeps_identifiers_local(ai_settings
     for changes in (
         {"prompt_revision": "inbox-body-3"}, {"prompt_revision": "inbox-notice-1"}, {"prompt_revision": None},
         {"review_provider": "openuncensored", "review_model": "inkling-2-mini-uncensored"},
+        {"model": "inkling-2-mini-uncensored"},
         {"provider": "opencode-go", "model": "glm-5.3-flash"}, {"delivery_scope": "all"},
     ):
         assert not training_ai.verified_inbox_copy_matches(**(args | {"metadata": meta | changes}))
@@ -94,6 +95,27 @@ def test_one_inkling_call_preserves_body_and_keeps_identifiers_local(ai_settings
     assert not training_ai.verified_inbox_copy_matches(**(args | {"subject": "A different subject"}))
     if notice != notice.strip():
         assert not training_ai.verified_inbox_copy_matches(**(args | {"body": notice.strip()}))
+
+
+def test_historical_inbox_body_v5_inkling_draft_is_still_valid():
+    body = "Hi {{first_name}},\n\nThe sample invoice was reviewed in this fictional exercise."
+    metadata = {
+        "copy_version": 3, "training_only": True, "delivery_scope": "inbox_test",
+        "provider": "openuncensored", "model": "inkling-2-mini-uncensored",
+        "theme": "document review", "prompt_revision": "inbox-body-5",
+        "body_sha256": training_ai._inbox_copy_digest(
+            "document review", Channel.EMAIL, DifficultyLevel.MEDIUM, "Review requested: shared document",
+            body, "Open document", ("openuncensored", "inkling-2-mini-uncensored"), (None, None), "inbox-body-5",
+        ),
+    }
+    args = dict(
+        metadata=metadata, theme="document review", channel=Channel.EMAIL, difficulty=DifficultyLevel.MEDIUM,
+        subject="Review requested: shared document", body=body, cta_text="Open document",
+    )
+    assert training_ai.verified_inbox_copy_matches(**args)
+    assert not training_ai.verified_inbox_copy_matches(**(args | {"metadata": metadata | {"model": "glm-5.3-flash-uncensored"}}))
+    assert not training_ai.verified_inbox_copy_matches(**(args | {"metadata": metadata | {"prompt_revision": "inbox-body-6"}}))
+    assert not training_ai.verified_inbox_copy_matches(**(args | {"body": body + " Updated."}))
 
 
 @pytest.mark.parametrize("error_status", [401, 307])
@@ -261,6 +283,30 @@ def test_bodies_without_a_label_limit_or_action_still_pass(ai_settings, body):
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         assert generate(client=client)["body_copy"] == body
+
+
+@pytest.mark.parametrize("body", [
+    "Hi {{first_name}},\n\nThe invoice is waiting for review. Thanks,\n{{department}}",
+    "Hi {{first_name}},\n\nThe {{company_name}} invoice is waiting for review. Thanks,\n{{department}} Operations",
+    "Hi {{first_name}},\n\nThe invoice is waiting for review. Thanks,\n{{full_name}}",
+])
+def test_prompt_placeholders_in_a_draft_are_not_read_as_markup(ai_settings, body):
+    def respond(_request):
+        return _provider_response(json.dumps({"body": body}))
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert generate(client=client)["body_copy"] == body
+
+
+def test_an_unknown_placeholder_still_fails_locally(ai_settings):
+    body = "Hi {{first_name}},\n\nThe invoice is waiting for the {{role_title}} to review."
+
+    def respond(_request):
+        return _provider_response(json.dumps({"body": body}))
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(LLMProviderError, match="invalid training response"):
+            generate(client=client)
 
 
 @pytest.mark.parametrize("body", [

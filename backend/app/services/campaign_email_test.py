@@ -55,6 +55,9 @@ _TEST_REQUESTED = "campaign.email_test.requested"
 _TESTS_PER_HOUR = 4
 _TEST_VALIDITY = timedelta(days=1)
 _APPROVED_STATES = {CampaignStatus.APPROVED, CampaignStatus.SCHEDULED, CampaignStatus.ACTIVE}
+#: The built-in realistic template writer. Its copy is checked against the
+#: scenario it was written for instead of the retired lesson digest.
+_RULE_BASED_COPY = ("rule-based", "deterministic-template-v1")
 logger = logging.getLogger(__name__)
 
 
@@ -134,17 +137,37 @@ def _approved_test_version(db: Session, campaign: Campaign) -> tuple[ScenarioVer
     if len(matches) != 1:
         raise HTTPException(status_code=409, detail="Choose one approved Email or QR scenario for this inbox test.")
     version, scenario = matches[0]
+    if not _test_copy_is_valid(version, scenario):
+        raise HTTPException(status_code=409, detail="Generate and approve a labeled awareness draft before sending this inbox test.")
+    return version, scenario
+
+
+def _test_copy_is_valid(version: ScenarioVersion, scenario: Scenario) -> bool:
+    """The version must still be the copy that was generated for this scenario.
+
+    The built-in writer describes its own copy, so it is compared with the
+    scenario it was written for. Older drafts keep their digest or lesson check.
+    """
     metadata = version.rationale_metadata or {}
+    if not isinstance(metadata, dict):
+        return False
+    if (metadata.get("provider"), metadata.get("model")) == _RULE_BASED_COPY:
+        return (
+            metadata.get("theme") == scenario.theme
+            and metadata.get("channel") == scenario.channel.value
+            and metadata.get("difficulty_level") == scenario.difficulty_level.value
+            and all(value.strip() for value in (version.subject, version.body_copy, version.cta_text or ""))
+        )
     if metadata.get("copy_version") == 3:
         # Recheck the exact validated text. The scenario editor carries generation
         # metadata forward when a user saves a new version.
-        valid = verified_inbox_copy_matches(
+        return verified_inbox_copy_matches(
             metadata=metadata, theme=scenario.theme, channel=scenario.channel,
             difficulty=scenario.difficulty_level, subject=version.subject,
             body=version.body_copy, cta_text=version.cta_text,
         )
-    elif metadata.get("copy_version") == 2:
-        valid = (
+    if metadata.get("copy_version") == 2:
+        return (
             metadata.get("provider") == "opencode-go"
             and metadata.get("model") == LEGACY_GLM_MODEL
             and metadata.get("training_only") is True
@@ -153,20 +176,15 @@ def _approved_test_version(db: Session, campaign: Campaign) -> tuple[ScenarioVer
                 subject=version.subject, body=version.body_copy, cta_text=version.cta_text,
             )
         )
-    else:
-        # Older versions used a fixed lesson. Edits inherit the model metadata,
-        # so verify the actual content as well.
-        try:
-            lesson = render_training_lesson(theme=scenario.theme, lesson=metadata.get("lesson"))
-        except (TypeError, ValueError):
-            valid = False
-        else:
-            valid = all(metadata.get(k) == v for k, v in lesson["rationale_metadata"].items()) and all(
-                getattr(version, k) == lesson[k] for k in ("subject", "body_copy", "cta_text")
-            )
-    if not valid:
-        raise HTTPException(status_code=409, detail="Generate and approve a labeled awareness draft before sending this inbox test.")
-    return version, scenario
+    # Older versions used a fixed lesson. Edits inherit the model metadata,
+    # so verify the actual content as well.
+    try:
+        lesson = render_training_lesson(theme=scenario.theme, lesson=metadata.get("lesson"))
+    except (TypeError, ValueError):
+        return False
+    return all(metadata.get(k) == v for k, v in lesson["rationale_metadata"].items()) and all(
+        getattr(version, k) == lesson[k] for k in ("subject", "body_copy", "cta_text")
+    )
 
 
 def _test_employee(db: Session, campaign: Campaign, scenario: Scenario, recipient: str) -> Employee:
@@ -228,15 +246,28 @@ def _prepare_inbox_test(db: Session, *, campaign_id, actor) -> tuple[Campaign, O
 
 
 def _test_html(subject: str, body: str, cta: str, url: str, is_qr: bool) -> str:
-    heading = f"<h1>{escape(subject)}</h1>" if is_qr else ""
     qr = _qr_html_table(url) if is_qr else ""
     body_html = escape(body).replace("\n", "<br>")
     return (
-        '<html><body style="font-family:Arial,sans-serif;color:#111827;line-height:1.55">'
-        f'<div style="max-width:640px">{heading}<p>{body_html}</p>{qr}'
-        f'<p style="margin-top:20px"><a href="{escape(url, quote=True)}" target="_blank" '
-        f'rel="noopener noreferrer" style="color:#0f5cc0;font-weight:600">{escape(cta)}</a></p>'
-        "</div></body></html>"
+        '<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f8;'
+        'font-family:Arial,Helvetica,sans-serif;color:#202124">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f6f8">'
+        '<tr><td align="center" style="padding:32px 12px">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" '
+        'style="max-width:680px;background:#fff;border:1px solid #dfe3e8;border-radius:8px">'
+        '<tr><td style="padding:30px 38px 18px;border-bottom:1px solid #edf0f2">'
+        '<div style="font-size:12px;letter-spacing:1.3px;text-transform:uppercase;color:#667085">BreachSim Training</div>'
+        f'<h1 style="margin:10px 0 0;font-size:25px;line-height:34px;color:#173b73">{escape(subject)}</h1>'
+        '</td></tr>'
+        '<tr><td style="padding:30px 38px 36px;font-size:16px;line-height:25px">'
+        f'<p style="margin:0 0 24px">{body_html}</p>{qr}'
+        f'<p style="margin:26px 0"><a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer" '
+        'style="display:inline-block;background:#175cd3;color:#fff;padding:12px 20px;border-radius:6px;'
+        f'text-decoration:none;font-weight:700">{escape(cta)}</a></p>'
+        '</td></tr>'
+        '<tr><td style="padding:18px 38px;background:#f8fafc;border-top:1px solid #edf0f2;font-size:12px;color:#667085">'
+        'BreachSim security awareness simulation.'
+        '</td></tr></table></td></tr></table></body></html>'
     )
 
 

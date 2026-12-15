@@ -24,6 +24,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { StatusBadge } from "@/components/status-badge";
 import { useSession } from "@/components/session-provider";
 import {
+  ApiError,
   approveScenario,
   deleteScenario,
   editScenario,
@@ -148,6 +149,9 @@ export function ScenarioLabConsole() {
   const [approvalNotice, setApprovalNotice] = useState<{ scenarioId: string; tone: "ok" | "error"; text: string } | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [isReviewing, setIsReviewing] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const [bulkDeleteResult, setBulkDeleteResult] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
   const [editingScenarioId, setEditingScenarioId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({
     subject: "",
@@ -211,7 +215,7 @@ export function ScenarioLabConsole() {
   }, [needsPersona, compatiblePersonas]);
 
   async function handleGenerate() {
-    if (!session) return;
+    if (!session || isBulkDeleting) return;
     setIsGenerating(true);
     setNotice({ tone: "info", text: "Generating scenario…" });
     try {
@@ -240,7 +244,8 @@ export function ScenarioLabConsole() {
   }
 
   async function handleApprove(scenarioId: string) {
-    if (!session) return;
+    if (!session || isBulkDeleting || isReviewing) return;
+    setIsReviewing(true);
     setApprovalNotice(null);
     try {
       await approveScenario(session.access_token, scenarioId);
@@ -248,11 +253,13 @@ export function ScenarioLabConsole() {
       await loadData();
     } catch (error) {
       setApprovalNotice({ scenarioId, tone: "error", text: readError(error) });
+    } finally {
+      setIsReviewing(false);
     }
   }
 
   function startEditing(scenario: Scenario) {
-    if (!scenario.latest_version) return;
+    if (isBulkDeleting || isReviewing || !scenario.latest_version) return;
     setApprovalNotice(null);
     setEditingScenarioId(scenario.id);
     setEditForm({
@@ -265,7 +272,8 @@ export function ScenarioLabConsole() {
   }
 
   async function saveEdit(scenarioId: string) {
-    if (!session) return;
+    if (!session || isBulkDeleting || isReviewing) return;
+    setIsReviewing(true);
     setApprovalNotice(null);
     try {
       await editScenario(session.access_token, scenarioId, editForm);
@@ -274,11 +282,13 @@ export function ScenarioLabConsole() {
       await loadData();
     } catch (error) {
       setNotice({ tone: "error", text: readError(error) });
+    } finally {
+      setIsReviewing(false);
     }
   }
 
   async function handleDelete(scenario: Scenario) {
-    if (!session) return;
+    if (!session || isBulkDeleting || isReviewing) return;
     const confirmed = window.confirm(
       `Delete "${scenario.title}"?\n\nThis removes the scenario and all of its versions. ` +
         `It cannot be undone.`,
@@ -299,6 +309,68 @@ export function ScenarioLabConsole() {
       setNotice({ tone: "error", text: readError(error) });
     } finally {
       setDeletingId(null);
+    }
+  }
+
+  async function handleDeleteAll() {
+    if (!session || !canManage || !scenarios.length || isBulkDeleting || isGenerating || deletingId || isReviewing || editingScenarioId) return;
+    const targets = [...scenarios];
+    const confirmed = window.confirm(
+      `Delete all ${targets.length} scenarios in this library?\n\nThis cannot be undone. Scenarios linked to campaigns are protected and will be skipped.`,
+    );
+    if (!confirmed) return;
+
+    setIsBulkDeleting(true);
+    setBulkDeleteResult(null);
+    setApprovalNotice(null);
+    let deleted = 0;
+    let protectedCount = 0;
+    let alreadyRemoved = 0;
+    let processed = 0;
+    let failure: string | null = null;
+    let failedScenario: string | null = null;
+
+    try {
+      for (const scenario of targets) {
+        processed += 1;
+        try {
+          await deleteScenario(session.access_token, scenario.id);
+          deleted += 1;
+          setScenarios((current) => current.filter((row) => row.id !== scenario.id));
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 409) {
+            protectedCount += 1;
+            continue;
+          }
+          if (error instanceof ApiError && error.status === 404) {
+            alreadyRemoved += 1;
+            setScenarios((current) => current.filter((row) => row.id !== scenario.id));
+            continue;
+          }
+          failure = readError(error);
+          failedScenario = scenario.title;
+          break;
+        }
+      }
+
+      let refreshFailure: string | null = null;
+      try {
+        setScenarios(await getScenarios(session.access_token));
+      } catch (error) {
+        refreshFailure = readError(error);
+      }
+      const summary = `${deleted} deleted, ${protectedCount} campaign-linked skipped, ${alreadyRemoved} already removed.`;
+      const unprocessed = targets.length - processed;
+      setBulkDeleteResult({
+        tone: failure || refreshFailure ? "error" : protectedCount || alreadyRemoved ? "info" : "ok",
+        text: [
+          summary,
+          failure ? `Stopped on "${failedScenario}" with ${unprocessed} unprocessed: ${failure}` : null,
+          refreshFailure ? `Could not refresh the library: ${refreshFailure}` : null,
+        ].filter(Boolean).join(" "),
+      });
+    } finally {
+      setIsBulkDeleting(false);
     }
   }
 
@@ -519,7 +591,7 @@ export function ScenarioLabConsole() {
             <button
               type="button"
               onClick={() => void handleGenerate()}
-              disabled={isGenerating || personaMissing || !form.employee_id}
+              disabled={isGenerating || isBulkDeleting || personaMissing || !form.employee_id}
               className="btn-primary w-full"
             >
               {isGenerating ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
@@ -535,8 +607,35 @@ export function ScenarioLabConsole() {
               <div className="section-title">Content library</div>
               <h2 className="display-font mt-0.5 text-xl font-bold text-ink">Versioned scenarios</h2>
             </div>
-            <span className="badge badge-neutral">{scenarios.length} total</span>
+            <div className="flex items-center gap-2">
+              <span className="badge badge-neutral">{scenarios.length} total</span>
+              {canManage ? (
+                <button
+                  type="button"
+                  className="btn-danger btn-sm"
+                  onClick={() => void handleDeleteAll()}
+                  disabled={!scenarios.length || isBulkDeleting || isGenerating || Boolean(deletingId) || isReviewing || Boolean(editingScenarioId)}
+                >
+                  {isBulkDeleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                  {isBulkDeleting ? "Deleting…" : "Delete all"}
+                </button>
+              ) : null}
+            </div>
           </div>
+
+          {bulkDeleteResult ? (
+            <p
+              role={bulkDeleteResult.tone === "error" ? "alert" : "status"}
+              className={clsx(
+                "rounded-lg border px-3 py-2.5 text-[0.79rem] leading-relaxed",
+                bulkDeleteResult.tone === "ok" && "border-signal/25 bg-signal/8 text-signal",
+                bulkDeleteResult.tone === "info" && "border-caution/25 bg-caution/8 text-caution",
+                bulkDeleteResult.tone === "error" && "border-breach/25 bg-breach/8 text-breach",
+              )}
+            >
+              {bulkDeleteResult.text}
+            </p>
+          ) : null}
 
           {scenarios.length === 0 ? (
             <div className="card px-5 py-16 text-center">
@@ -560,6 +659,7 @@ export function ScenarioLabConsole() {
                 onApprove={() => void handleApprove(scenario.id)}
                 onDelete={() => void handleDelete(scenario)}
                 deleting={deletingId === scenario.id}
+                busy={isBulkDeleting}
                 canEdit={canManage}
                 canApprove={canApprove}
                 approvalNotice={approvalNotice?.scenarioId === scenario.id ? approvalNotice : null}
@@ -585,6 +685,7 @@ function ScenarioCard({
   onApprove,
   onDelete,
   deleting,
+  busy,
   canEdit,
   canApprove,
   approvalNotice,
@@ -599,6 +700,7 @@ function ScenarioCard({
   onApprove: () => void;
   onDelete: () => void;
   deleting: boolean;
+  busy: boolean;
   canEdit: boolean;
   canApprove: boolean;
   approvalNotice: { tone: "ok" | "error"; text: string } | null;
@@ -759,10 +861,10 @@ function ScenarioCard({
               </p>
             ) : null}
             <div className="flex flex-wrap gap-2.5">
-              <button type="button" className="btn-primary" onClick={onSaveEdit}>
+              <button type="button" className="btn-primary" onClick={onSaveEdit} disabled={busy}>
                 Save new version
               </button>
-              <button type="button" className="btn-secondary" onClick={onCancelEdit}>
+              <button type="button" className="btn-secondary" onClick={onCancelEdit} disabled={busy}>
                 Cancel
               </button>
             </div>
@@ -770,12 +872,12 @@ function ScenarioCard({
         ) : canEdit || canApprove ? (
           <div className="flex flex-wrap items-center gap-2.5 border-t border-line pt-4">
             {canEdit ? (
-              <button type="button" className="btn-secondary btn-sm" onClick={onStartEdit}>
+              <button type="button" className="btn-secondary btn-sm" onClick={onStartEdit} disabled={busy}>
                 Edit content
               </button>
             ) : null}
             {canApprove && scenario.status !== "approved" ? (
-              <button type="button" className="btn-primary btn-sm" onClick={onApprove}>
+              <button type="button" className="btn-primary btn-sm" onClick={onApprove} disabled={busy}>
                 <CheckCircle2 size={13} />
                 Approve scenario
               </button>
@@ -785,7 +887,7 @@ function ScenarioCard({
                 type="button"
                 className="btn-danger btn-sm ml-auto"
                 onClick={onDelete}
-                disabled={deleting}
+                disabled={deleting || busy}
                 title="Delete this scenario and all its versions"
               >
                 {deleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}

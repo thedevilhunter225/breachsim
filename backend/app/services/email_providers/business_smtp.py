@@ -124,7 +124,7 @@ class BusinessSmtpProvider(EmailProvider):
             pass
 
     def send(self, envelope: EmailEnvelope) -> SendResult:
-        raise ProviderError("SMTP supports BreachSim verification messages only", code="smtp_verification_only", retryable=False)
+        return self._submit(envelope)
 
     def send_verification(
         self, recipient: str, landing_url: str | None = None, qr_image_url: str | None = None,
@@ -134,15 +134,32 @@ class BusinessSmtpProvider(EmailProvider):
             content = verification_content(landing_url, qr_image_url)
         except ValueError:
             raise ProviderError("Invalid SMTP verification message", code="smtp_invalid_verification", retryable=False) from None
+        return self._submit(
+            EmailEnvelope(
+                recipient=recipient, sender_email=self.connection.sender_email,
+                sender_name=VERIFICATION_SENDER_NAME, subject=content.subject,
+                text_body=content.text_body, html_body=content.html_body, idempotency_key="verification",
+            )
+        )
+
+    def _submit(self, envelope: EmailEnvelope) -> SendResult:
+        try:
+            recipient = validate_email(
+                envelope.recipient, check_deliverability=False, allow_smtputf8=False,
+            ).normalized
+        except ValueError:
+            raise ProviderError("Invalid SMTP recipient", code="smtp_invalid_recipient", retryable=False) from None
         message = EmailMessage()
-        sender = self.connection.sender_email
-        message["From"] = formataddr((VERIFICATION_SENDER_NAME, sender))
+        sender = envelope.sender_email
+        message["From"] = formataddr((envelope.sender_name, sender))
         message["To"] = recipient
-        message["Subject"] = content.subject
+        message["Subject"] = envelope.subject
         message["Date"] = formatdate(localtime=False)
         message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2])
-        message.set_content(content.text_body)
-        message.add_alternative(content.html_body, subtype="html")
+        for name, value in envelope.headers.items():
+            message[name] = value
+        message.set_content(envelope.text_body)
+        message.add_alternative(envelope.html_body, subtype="html")
         with self._session() as client:
             try:
                 client.send_message(message, from_addr=sender, to_addrs=[recipient])
