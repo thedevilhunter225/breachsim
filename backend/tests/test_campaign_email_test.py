@@ -97,7 +97,7 @@ def test_campaign_inbox_tests_use_fixed_sender_recipient_and_confirmation_link(c
             "smtp_username": sender,
             "smtp_password": "sample-test-credential",
             "smtp_from_email": sender,
-            "smtp_sender_name": "Ignored name",
+            "smtp_sender_name": "IT Service Desk",
             "smtp_recipient_allowlist": [recipient, "other@example.net"],
         },
     ).status_code == 200
@@ -238,7 +238,7 @@ def test_campaign_inbox_tests_use_fixed_sender_recipient_and_confirmation_link(c
         assert response.json() == {"status": "accepted"}, response.text
         message = messages[-1]
         assert str(message["To"]) == preview["recipient"] == recipient
-        assert str(message["From"]) == f'{preview["sender_name"]} <{preview["sender_email"]}>' == f"BreachSim Training <{sender}>"
+        assert str(message["From"]) == f'{preview["sender_name"]} <{preview["sender_email"]}>' == f"IT Service Desk <{sender}>"
         assert str(message["Subject"]) == preview["subject"]
         plain = message.get_body(preferencelist=("plain",)).get_content()
         sent_url = plain.strip().rsplit(" ", 1)[-1]

@@ -239,7 +239,7 @@ def _prepare_inbox_test(db: Session, *, campaign_id, actor) -> tuple[Campaign, O
             raise HTTPException(status_code=409, detail="Check the recipient's first name before personalizing the greeting.")
         body = personalize_locally(body, employee=employee, organization=org)
     return campaign, org, CampaignEmailTestPreview(
-        sender_name="BreachSim Training", sender_email=org.smtp_from_email, recipient=recipient,
+        sender_name=org.smtp_sender_name or org.name, sender_email=org.smtp_from_email, recipient=recipient,
         subject=subject, body_text=body, cta_text=cta, cta_url=url,
         html_body=_test_html(subject, body, cta, url, is_qr), content_source="training_lesson",
     )
