@@ -37,3 +37,23 @@ def test_copy_with_its_own_greeting_is_not_prefixed_twice():
 def test_copy_without_a_greeting_still_gets_one():
     rendered = _render("Review invoice", body="Invoice INV-2291 is waiting for approval.")
     assert rendered.text_body.startswith("Dear Quinn,")
+
+
+def test_default_email_has_no_simulation_wording_or_footer():
+    rendered = _render("Review invoice")
+    assert "simulation" not in rendered.html_body.casefold()
+    assert "simulation" not in rendered.text_body.casefold()
+    assert "security-awareness" not in rendered.html_body.casefold()
+
+
+def test_configured_legal_footer_is_only_rendered_when_present():
+    employee = SimpleNamespace(full_name="Quinn Tester", department=SimpleNamespace(name="Finance"))
+    organization = SimpleNamespace(name="Northwind")
+    rendered = render_campaign_email(
+        employee=employee, organization=organization,
+        branding_snapshot={"legal_footer": "Finance Systems"},
+        scenario_snapshot={"subject": "Review", "body_copy": "Hi {{first_name}}", "cta_text": "Open"},
+        landing_url="https://training.example.com/l/token", qr_image_url=None,
+    )
+    assert "Finance Systems" in rendered.html_body
+    assert rendered.text_body.endswith("Finance Systems")

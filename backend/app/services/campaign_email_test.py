@@ -255,19 +255,13 @@ def _test_html(subject: str, body: str, cta: str, url: str, is_qr: bool) -> str:
         '<tr><td align="center" style="padding:32px 12px">'
         '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" '
         'style="max-width:680px;background:#fff;border:1px solid #dfe3e8;border-radius:8px">'
-        '<tr><td style="padding:30px 38px 18px;border-bottom:1px solid #edf0f2">'
-        '<div style="font-size:12px;letter-spacing:1.3px;text-transform:uppercase;color:#667085">BreachSim Training</div>'
-        f'<h1 style="margin:10px 0 0;font-size:25px;line-height:34px;color:#173b73">{escape(subject)}</h1>'
-        '</td></tr>'
         '<tr><td style="padding:30px 38px 36px;font-size:16px;line-height:25px">'
         f'<p style="margin:0 0 24px">{body_html}</p>{qr}'
         f'<p style="margin:26px 0"><a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer" '
         'style="display:inline-block;background:#175cd3;color:#fff;padding:12px 20px;border-radius:6px;'
         f'text-decoration:none;font-weight:700">{escape(cta)}</a></p>'
         '</td></tr>'
-        '<tr><td style="padding:18px 38px;background:#f8fafc;border-top:1px solid #edf0f2;font-size:12px;color:#667085">'
-        'BreachSim security awareness simulation.'
-        '</td></tr></table></td></tr></table></body></html>'
+        '</table></td></tr></table></body></html>'
     )
 
 

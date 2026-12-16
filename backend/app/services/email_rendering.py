@@ -68,7 +68,7 @@ def render_campaign_email(
     primary = branding_snapshot.get("primary_color", "#173B73")
     accent = branding_snapshot.get("accent_color", "#175CD3")
     sender_name = branding_snapshot.get("sender_name") or organization.name
-    legal_footer = branding_snapshot.get("legal_footer") or "Authorized security-awareness simulation."
+    legal_footer = (branding_snapshot.get("legal_footer") or "").strip()
     logo_url = branding_snapshot.get("logo_url")
     logo = (
         f'<img src="{escape(str(logo_url), quote=True)}" width="150" alt="{escape(sender_name)}" '
@@ -81,7 +81,7 @@ def render_campaign_email(
         action_html = f"""
           <p style="margin:0 0 18px;font-weight:600;">Scan the QR code below with your phone camera to continue.</p>
           <div style="margin:0 0 24px;">
-            <img src="{escape(qr_image_url, quote=True)}" width="360" height="360" alt="QR code for this training request"
+            <img src="{escape(qr_image_url, quote=True)}" width="360" height="360" alt="QR code"
                  style="display:block;width:360px;max-width:100%;height:auto;border:1px solid #d8dde5;background:#fff;padding:12px;">
           </div>
         """
@@ -95,6 +95,12 @@ def render_campaign_email(
         """
         text_action = f"{cta_text}: {landing_url}"
 
+    footer_html = (
+        '<tr><td style="padding:18px 38px;background:#f8fafc;border-top:1px solid #edf0f2;font-size:12px;'
+        f'line-height:19px;color:#667085;">{escape(legal_footer)}</td></tr>'
+        if legal_footer
+        else ""
+    )
     html = f"""<!doctype html>
 <html>
   <body style="margin:0;padding:0;background:#f4f6f8;color:#202124;font-family:Arial,Helvetica,sans-serif;">
@@ -104,7 +110,6 @@ def render_campaign_email(
                style="max-width:680px;background:#fff;border:1px solid #dfe3e8;border-radius:8px;">
           <tr><td style="padding:30px 38px 18px;text-align:center;border-bottom:1px solid #edf0f2;">
             {logo}
-            <div style="font-size:12px;letter-spacing:1.3px;text-transform:uppercase;color:#667085;">{escape(sender_name)}</div>
             <h1 style="margin:10px 0 0;font-size:25px;line-height:34px;color:{primary};">{escape(subject)}</h1>
           </td></tr>
           <tr><td style="padding:30px 38px 36px;font-size:16px;line-height:25px;">
@@ -116,13 +121,13 @@ def render_campaign_email(
               <a href="{escape(landing_url, quote=True)}" style="color:{accent};word-break:break-all;">{escape(landing_url)}</a>
             </p>
           </td></tr>
-          <tr><td style="padding:18px 38px;background:#f8fafc;border-top:1px solid #edf0f2;font-size:12px;line-height:19px;color:#667085;">
-            {escape(legal_footer)}
-          </td></tr>
+          {footer_html}
         </table>
       </td></tr>
     </table>
   </body>
 </html>"""
-    text = f"{greeting_text}{body}\n\n{text_action}\n\nFallback link: {landing_url}\n\n{legal_footer}"
+    text = f"{greeting_text}{body}\n\n{text_action}\n\nFallback link: {landing_url}"
+    if legal_footer:
+        text = f"{text}\n\n{legal_footer}"
     return RenderedEmail(subject=subject, text_body=text, html_body=html)

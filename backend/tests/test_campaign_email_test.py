@@ -227,6 +227,8 @@ def test_campaign_inbox_tests_use_fixed_sender_recipient_and_confirmation_link(c
             assert preview["body_text"] == composed_body.replace("{{first_name}}", "Sana")
             assert preview["body_text"].replace("\n", "<br>") in preview["html_body"]
             assert "{{first_name}}" not in str(preview)
+            assert "simulation" not in preview["html_body"].casefold()
+            assert "BreachSim Training" not in preview["html_body"]
         else:
             expected = render_training_lesson(theme="invoice/payment approval", lesson="verify_sender")
             assert preview["cta_text"] == expected["cta_text"]

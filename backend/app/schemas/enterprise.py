@@ -50,7 +50,7 @@ class OrganizationBrandingUpdate(BaseModel):
     primary_color: str = "#173B73"
     accent_color: str = "#175CD3"
     sender_name: str = Field(default="Security Awareness", min_length=2, max_length=255)
-    legal_footer: str = Field(default="Authorized security-awareness simulation.", min_length=3, max_length=2000)
+    legal_footer: str = Field(default="", max_length=2000)
     approved_template_ids: list[str] = Field(default_factory=list, max_length=100)
 
     @field_validator("primary_color", "accent_color")

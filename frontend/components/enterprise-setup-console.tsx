@@ -58,7 +58,7 @@ const DEFAULT_BRANDING: OrganizationBranding = {
   primary_color: "#173B73",
   accent_color: "#175CD3",
   sender_name: "Security Awareness",
-  legal_footer: "Authorized security-awareness simulation.",
+  legal_footer: "",
   approved_template_ids: [],
 };
 
