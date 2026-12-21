@@ -174,7 +174,39 @@ def test_joined_selected_name_variants_remain_local():
     assert brief == "Address {{first_name}}, {{first_name}} or {{first_name}} in the greeting."
 
 
-@pytest.mark.parametrize("theme,channel", [("unknown", Channel.EMAIL), ("document review", Channel.SMS)])
+def test_sms_draft_uses_the_model_with_a_short_plain_text_message(ai_settings):
+    body = "Hi {{first_name}}, your shift swap for Friday still needs confirmation before 4pm. Reply here to approve."
+
+    def respond(request):
+        envelope = json.loads(request.content)
+        assert envelope["model"] == "glm-5.3-flash-uncensored"
+        assert "text message" in envelope["messages"][0]["content"]
+        return _provider_response(json.dumps({"body": body}))
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        draft = generate(channel=Channel.SMS, difficulty=DifficultyLevel.HIGH, client=client)
+    assert draft["body_copy"] == body
+    assert draft["cta_text"] == "Open link"
+    meta = draft["rationale_metadata"]
+    assert (meta["provider"], meta["model"]) == ("openuncensored", "glm-5.3-flash-uncensored")
+    assert meta["prompt_revision"] == "sms-body-1" and meta["delivery_scope"] == "campaign"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "This training exercise checks your shift swap.",
+        "Hi {{first_name}}, visit breachsim.tech to confirm. Ref INV-4471.",
+        "Hi {{first_name}}, use the number 03001234567 to confirm. Ref INV-4471.",
+        "Hi {{first_name}}, your shift \u2014 swap \u2014 needs confirmation. Ref INV-4471.",
+        "Hi {{first_name}}, " + "confirm the shift swap quickly " * 8,
+    ],
+)
+def test_sms_draft_rejects_revealing_or_non_plain_text(body):
+    assert not training_ai._valid_sms_text(body)
+
+
+@pytest.mark.parametrize("theme,channel", [("unknown", Channel.EMAIL), ("document review", Channel.VISHING)])
 def test_unapproved_input_cannot_reach_the_provider(ai_settings, theme, channel):
     def handle(_request):
         pytest.fail("Unapproved input reached the provider")

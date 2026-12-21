@@ -36,7 +36,7 @@ def _requires_training_ai(channel: Channel, theme: str) -> bool:
     The lab switch only forces the path so a missing key surfaces as an error
     instead of quietly falling back to the template writer.
     """
-    if channel not in {Channel.EMAIL, Channel.QR} or theme not in TRAINING_AI_THEMES:
+    if channel not in {Channel.EMAIL, Channel.QR, Channel.SMS} or theme not in TRAINING_AI_THEMES:
         return False
     if settings.lab_campaign_test_ai_required:
         return True

@@ -32,6 +32,7 @@ import {
   createCampaign,
   createCampaignRun,
   deleteCampaign,
+  deliverCampaign,
   emailProviderNames,
   getCampaignEmailTestAvailability,
   getCampaigns,
@@ -41,6 +42,7 @@ import {
   getEmployees,
   getOrganizationDomains,
   getScenarios,
+  getSmsIntegration,
   launchCampaignSandbox,
   requestCampaignApproval,
   type Campaign,
@@ -71,6 +73,10 @@ function supportsInboxTest(campaign: Campaign) {
     ["approved", "scheduled", "active"].includes(campaign.status);
 }
 
+function isOutboundChannel(channel: string) {
+  return channel === "email" || channel === "qr" || channel === "sms";
+}
+
 function readError(error: unknown): string {
   if (error && typeof error === "object" && "message" in error) {
     const raw = String((error as Error).message);
@@ -96,6 +102,7 @@ export function CampaignsConsole() {
   const [connections, setConnections] = useState<EnterpriseEmailConnection[]>([]);
   const [runs, setRuns] = useState<CampaignRun[]>([]);
   const [emailTestAvailable, setEmailTestAvailable] = useState(false);
+  const [smsReady, setSmsReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -115,7 +122,7 @@ export function CampaignsConsole() {
 
   const loadData = useCallback(async () => {
     if (!session) return;
-    const [campaignRows, attemptRows, employeeRows, scenarioRows, domainRows, connectionRows, emailTest] = await Promise.all([
+    const [campaignRows, attemptRows, employeeRows, scenarioRows, domainRows, connectionRows, emailTest, smsIntegration] = await Promise.all([
       getCampaigns(session.access_token),
       getDeliveryAttempts(session.access_token),
       getEmployees(session.access_token),
@@ -126,6 +133,7 @@ export function CampaignsConsole() {
       canApprove
         ? getCampaignEmailTestAvailability(session.access_token).catch(() => ({ available: false }))
         : { available: false },
+      canManage ? getSmsIntegration(session.access_token).catch(() => null) : null,
     ]);
     const runRows = (
       await Promise.all(campaignRows.map((campaign) => getCampaignRuns(session.access_token, campaign.id).catch(() => [])))
@@ -139,6 +147,14 @@ export function CampaignsConsole() {
     setConnections(connectionRows);
     setRuns(runRows);
     setEmailTestAvailable(emailTest.available);
+    setSmsReady(Boolean(
+      smsIntegration?.sms_provider_enabled &&
+      smsIntegration.sms_provider_mode === "lab" &&
+      smsIntegration.sms_account_sid &&
+      smsIntegration.sms_from_number &&
+      smsIntegration.has_auth_token &&
+      smsIntegration.sms_recipient_allowlist.length,
+    ));
     setForm((current) => {
       const channelScenarios = approved.filter((scenario) => scenario.channel === current.channel);
       const landingDomains = domainRows.filter((row) => row.purpose === "landing" && row.status === "active");
@@ -154,7 +170,7 @@ export function CampaignsConsole() {
           : healthyConnections[0]?.id ?? "",
       };
     });
-  }, [canApprove, session]);
+  }, [canApprove, canManage, session]);
 
   useEffect(() => {
     setLoading(true);
@@ -169,7 +185,7 @@ export function CampaignsConsole() {
 
   function updateChannel(channel: string) {
     const next = scenarios.find((scenario) => scenario.channel === channel)?.id ?? "";
-    const sandboxMode = channel === "email" || channel === "qr" ? form.sandbox_mode : true;
+    const sandboxMode = isOutboundChannel(channel) ? form.sandbox_mode : true;
     setForm({ ...form, channel, scenario_id: next, sandbox_mode: sandboxMode });
   }
 
@@ -267,7 +283,7 @@ export function CampaignsConsole() {
   const healthyConnections = connections.filter((row) => row.status === "healthy");
   const selectedConnection = healthyConnections.find((row) => row.id === form.email_connection_id);
   const hasLandingDomain = landingDomains.some((row) => row.id === form.landing_domain_id);
-  const liveReady = hasLandingDomain && Boolean(selectedConnection);
+  const liveReady = form.channel === "sms" ? smsReady : hasLandingDomain && Boolean(selectedConnection);
   const firstTestCampaign = emailTestAvailable
     ? campaigns.find((campaign) => campaign.sandbox_mode && supportsInboxTest(campaign))
     : undefined;
@@ -275,7 +291,7 @@ export function CampaignsConsole() {
     form.name.trim() &&
       form.scenario_id &&
       selectedEmployees.length &&
-      (form.sandbox_mode || ((form.channel === "email" || form.channel === "qr") && liveReady)),
+      (form.sandbox_mode || (isOutboundChannel(form.channel) && liveReady)),
   );
 
   if (loading || loadError) return <DataState label="Campaigns" error={loadError} onRetry={() => setReload((value) => value + 1)} />;
@@ -288,7 +304,7 @@ export function CampaignsConsole() {
             <div className="section-title">Campaign operations</div>
             <h1 className="display-font mt-1.5 text-2xl font-bold text-ink">Campaign control</h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-              Create campaigns, review approvals, and track delivery status. Live delivery supports Email and QR.
+              Create campaigns, review approvals, and track delivery status. Live delivery supports Email, QR and SMS.
             </p>
           </div>
           <div className="grid grid-cols-3 gap-2.5">
@@ -330,13 +346,14 @@ export function CampaignsConsole() {
                 <input
                   type="checkbox"
                   checked={!form.sandbox_mode}
-                  disabled={form.channel !== "email" && form.channel !== "qr"}
+                  disabled={!isOutboundChannel(form.channel)}
                   onChange={(event) => setForm({ ...form, sandbox_mode: !event.target.checked })}
                 />
                 <span>
                   <span className="block text-sm font-semibold text-ink">Send to employees</span>
                   <span className="mt-1 block text-xs leading-5 text-muted">
-                    Use a verified landing domain and an authorized sender for approved Email and QR campaigns.
+                    Use a verified landing domain and an authorized sender for approved Email and QR campaigns, or a
+                    configured Twilio integration for SMS.
                   </span>
                 </span>
               </label>
@@ -346,7 +363,13 @@ export function CampaignsConsole() {
                   configured test inbox.
                 </p>
               ) : null}
-              {!form.sandbox_mode ? (
+              {!form.sandbox_mode && form.channel === "sms" ? (
+                <p className="mt-4 text-xs leading-5 text-muted">
+                  SMS messages are sent through the configured Twilio integration to numbers on the workspace allowlist.
+                  {!smsReady ? " Enable the SMS integration in Settings first." : ""}
+                </p>
+              ) : null}
+              {!form.sandbox_mode && form.channel !== "sms" ? (
                 <div className="mt-4 grid gap-3">
                   <div>
                     <label className="field-label" htmlFor="campaign-landing-domain">Landing domain</label>
@@ -368,7 +391,7 @@ export function CampaignsConsole() {
                     </p>
                   ) : null}
                 </div>
-              ) : <p className="mt-3 text-xs leading-5 text-muted">Preview the campaign without sending messages.</p>}
+              ) : form.sandbox_mode ? <p className="mt-3 text-xs leading-5 text-muted">Preview the campaign without sending messages.</p> : null}
             </div>
           </div>
 
@@ -489,7 +512,7 @@ export function CampaignsConsole() {
                       />
                       <span className="min-w-0 flex-1 truncate">
                         <span className="font-semibold">{employee.full_name}</span>
-                        <span className="ml-1.5 text-subtle">{employee.email}</span>
+                        <span className="ml-1.5 text-subtle">{form.channel === "sms" ? (employee.phone || "No phone") : employee.email}</span>
                       </span>
                       <span className="numeric shrink-0 text-[0.7rem] font-bold text-subtle">
                         {employee.risk_score}
@@ -555,7 +578,7 @@ export function CampaignsConsole() {
               const latestRun = runs.filter((row) => row.campaign_id === campaign.id).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
               const launchable = campaign.status === "approved" || campaign.status === "scheduled";
               const emailOrQr = campaign.channel === "email" || campaign.channel === "qr";
-              const deliverable = !campaign.sandbox_mode && emailOrQr && launchable;
+              const deliverable = !campaign.sandbox_mode && (emailOrQr || campaign.channel === "sms") && launchable;
               const smtpConnection = !campaign.sandbox_mode && connections.find((row) => row.id === campaign.email_connection_id && row.provider === "business_smtp");
               const showInboxTest = canApprove && emailTestAvailable && campaign.sandbox_mode && emailOrQr;
               const canSendTest = showInboxTest && supportsInboxTest(campaign);
@@ -697,8 +720,16 @@ export function CampaignsConsole() {
                         onClick={() =>
                           void runAction(
                             campaign.id,
-                            () => createCampaignRun(session!.access_token, campaign.id, campaign.schedule_at),
-                            `${meta.label} campaign queued for provider submission.`,
+                            async () => {
+                              if (campaign.channel === "sms") {
+                                await deliverCampaign(session!.access_token, campaign.id);
+                              } else {
+                                await createCampaignRun(session!.access_token, campaign.id, campaign.schedule_at);
+                              }
+                            },
+                            campaign.channel === "sms"
+                              ? "SMS campaign sent through the configured provider."
+                              : `${meta.label} campaign queued for provider submission.`,
                           )
                         }
                       >
@@ -895,6 +926,14 @@ export function AttemptPreview({
           <p className="rounded-lg border border-line bg-surface p-3 text-[0.83rem] leading-relaxed text-ink">
             {payload.message_text}
           </p>
+        ) : null}
+        {showLinks && payload.preview_url ? (
+          <LinkRow
+            label={attempt.sandbox_mode ? "Sandbox landing page" : "Tracking link"}
+            url={payload.preview_url}
+            onCopy={onCopy}
+            expired={expired}
+          />
         ) : null}
       </div>
     );

@@ -43,7 +43,7 @@ from app.services.email_integration import fixed_lab_recipients, lab_email_trans
 from app.services.email_rendering import display_cta_text, greets_recipient, personalize_locally
 from app.services.events import create_event
 from app.services.policy_engine import get_or_create_policy
-from app.services.sms_integration import send_lab_sms
+from app.services.sms_integration import send_lab_sms, validate_sms_delivery_setup
 
 TOKEN_TTL_DAYS = 30
 
@@ -480,6 +480,8 @@ def deliver_campaign(db: Session, *, campaign_id, actor) -> list[DeliveryAttempt
     if outbound_available:
         require_campaign_approval(campaign)
         require_campaign_delivery_scope(latest_version)
+        if campaign.channel == Channel.SMS:
+            validate_sms_delivery_setup(organization)
     if not outbound_available:
         adapter = _activate_in_platform_attempt
 

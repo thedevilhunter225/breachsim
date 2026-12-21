@@ -419,6 +419,20 @@ _DRAFT_PROMPT = (
     "events; a plausible reference or amount is fine. "
     'If the brief cannot be written without a URL, return {"unsupported_brief":true}.'
 )
+_SMS_PROMPT = (
+    'Write the body of one realistic phishing-simulation text message (SMS) for a fictional office. '
+    'Return {"body":"..."}. It must read like a short message a colleague would actually receive on their '
+    "phone: one or two sentences, between 60 and 150 characters. Match the difficulty: low stays calm and "
+    "routine, medium adds a deadline, high adds mild pressure and a named authority. You may greet "
+    "{{first_name}} once or omit the greeting, and you may close with a short team label such as "
+    "{{department}}. Give one plausible reason for writing and ask for a quick action the recipient can "
+    "complete from a phone. Do not mention training, simulation, exercise or BreachSim, and do not write "
+    "a URL, link, phone number, email address, button label or any placeholder other than {{first_name}} "
+    "and {{department}}. Use plain ASCII text only: no emoji, curly quotes or dashes. "
+    'If the brief cannot be written without a URL, return {"unsupported_brief":true}.'
+)
+_SMS_HELP = "Describe a short text message and the action the recipient should take."
+_SMS_REVISION = "sms-body-1"
 _ARCHIVED_INBOX_NOTICE = re.compile(
     r"[ \t\n]*(?:" + "|".join(_GREETINGS) + r") \{\{first_name\}\},\n\n"
     r"(?:" + "|".join(_EXERCISE_OPENINGS) + r") the sample (?:"
@@ -435,6 +449,7 @@ _DESTINATION = re.compile(
 _BODY_PLACEHOLDERS = ("{{first_name}}", "{{department}}", "{{company_name}}", "{{full_name}}")
 _DISCLOSURE = re.compile(r"\b(?:awareness|training|educational)\b", re.I)
 _EXERCISE_CONTEXT = re.compile(r"\b(?:fictional|simulation|simulated|exercise|inbox test|mock email|training)\b", re.I)
+_SMS_REVEAL = re.compile(r"\b(?:training|simulation|simulated|exercise|breachsim)\b", re.I)
 
 
 def _valid_inbox_text(body: str) -> bool:
@@ -450,6 +465,21 @@ def _valid_inbox_text(body: str) -> bool:
 
 def _valid_fictional_inbox_text(body: str) -> bool:
     return _valid_inbox_text(body)
+
+
+def _valid_sms_text(body: str) -> bool:
+    if not isinstance(body, str) or not 30 <= len(body) <= 200 or body.count("{{first_name}}") > 1:
+        return False
+    text = unicodedata.normalize("NFKC", body)
+    for placeholder in _BODY_PLACEHOLDERS:
+        text = text.replace(placeholder, "")
+    if any(ch not in "\n\t" and unicodedata.category(ch).startswith("C") for ch in text):
+        return False
+    if any(ord(ch) > 127 for ch in text):
+        return False
+    if _DESTINATION.search(text):
+        return False
+    return not _SMS_REVEAL.search(text)
 
 
 def _inbox_copy_digest(
@@ -628,8 +658,8 @@ def generate_training_ai_scenario(
     employee_identifiers: tuple[str | None, ...] = (),
     client: httpx.Client | None = None,
 ) -> dict:
-    """Generate a fictional inbox draft with one model request."""
-    if channel not in {Channel.EMAIL, Channel.QR} or theme not in TRAINING_AI_THEMES:
+    """Generate a fictional training draft with one model request."""
+    if channel not in {Channel.EMAIL, Channel.QR, Channel.SMS} or theme not in TRAINING_AI_THEMES:
         raise LLMProviderError("This channel or theme is unavailable for AI training drafts.")
     department, instructions = _private_awareness_brief(
         instructions,
@@ -650,19 +680,20 @@ def generate_training_ai_scenario(
         "recipient": "{{first_name}}",
         "writing_instructions": instructions,
     }
+    is_sms = channel == Channel.SMS
     messages = [
-        {"role": "system", "content": _DRAFT_PROMPT},
+        {"role": "system", "content": _SMS_PROMPT if is_sms else _DRAFT_PROMPT},
         {"role": "user", "content": json.dumps(brief, ensure_ascii=False)},
     ]
     stage = "draft generation"
     try:
         proposed = _complete(client, key, messages, stage=stage, deadline=monotonic() + _GENERATION_BUDGET)
         if proposed.keys() == {"unsupported_brief"} and proposed["unsupported_brief"] is True:
-            raise TrainingAIBriefError(_NOTICE_HELP)
+            raise TrainingAIBriefError(_SMS_HELP if is_sms else _NOTICE_HELP)
         if proposed.keys() != {"body"} or not isinstance(proposed["body"], str):
             raise _TrainingAIResponseError(stage, "draft_fields")
         body = proposed["body"]
-        if not _valid_fictional_inbox_text(body):
+        if not (_valid_sms_text(body) if is_sms else _valid_fictional_inbox_text(body)):
             raise _TrainingAIResponseError(stage, "body_validation")
         name = unicodedata.normalize("NFKC", employee_name).strip()
         if _redact_recipient(body, name, employee_identifiers) != body:
@@ -672,7 +703,9 @@ def generate_training_ai_scenario(
         raise
 
     subject = _inbox_subject(theme, difficulty)
-    cta = _INBOX_CTA.get(theme, "Open page")
+    cta = "Open link" if is_sms else _INBOX_CTA.get(theme, "Open page")
+    prompt_revision = _SMS_REVISION if is_sms else _BODY_REVISION
+    delivery_scope = "campaign" if is_sms else "inbox_test"
     return {
         "title": subject,
         "subject": subject,
@@ -684,11 +717,11 @@ def generate_training_ai_scenario(
             "model": generator.model,
             "theme": theme,
             "training_only": True,
-            "delivery_scope": "inbox_test",
+            "delivery_scope": delivery_scope,
             "copy_version": 3,
-            "prompt_revision": _BODY_REVISION,
+            "prompt_revision": prompt_revision,
             "body_sha256": _inbox_copy_digest(
-                theme, channel, difficulty, subject, body, cta, _GLM_UNCENSORED_PAIR, (None, None), _BODY_REVISION
+                theme, channel, difficulty, subject, body, cta, _GLM_UNCENSORED_PAIR, (None, None), prompt_revision
             ),
         },
         "detected_persuasion_triggers": [],
