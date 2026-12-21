@@ -180,7 +180,8 @@ def test_sms_draft_uses_the_model_with_a_short_plain_text_message(ai_settings):
     def respond(request):
         envelope = json.loads(request.content)
         assert envelope["model"] == "glm-5.3-flash-uncensored"
-        assert "text message" in envelope["messages"][0]["content"]
+        assert "smishing SMS" in envelope["messages"][0]["content"]
+        assert envelope["reasoning_effort"] == "low"
         return _provider_response(json.dumps({"body": body}))
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:

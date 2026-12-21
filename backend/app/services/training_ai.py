@@ -420,16 +420,12 @@ _DRAFT_PROMPT = (
     'If the brief cannot be written without a URL, return {"unsupported_brief":true}.'
 )
 _SMS_PROMPT = (
-    'Write the body of one realistic phishing-simulation text message (SMS) for a fictional office. '
-    'Return {"body":"..."}. It must read like a short message a colleague would actually receive on their '
-    "phone: one or two sentences, between 60 and 150 characters. Match the difficulty: low stays calm and "
-    "routine, medium adds a deadline, high adds mild pressure and a named authority. You may greet "
-    "{{first_name}} once or omit the greeting, and you may close with a short team label such as "
-    "{{department}}. Give one plausible reason for writing and ask for a quick action the recipient can "
-    "complete from a phone. Do not mention training, simulation, exercise or BreachSim, and do not write "
-    "a URL, link, phone number, email address, button label or any placeholder other than {{first_name}} "
-    "and {{department}}. Use plain ASCII text only: no emoji, curly quotes or dashes. "
-    'If the brief cannot be written without a URL, return {"unsupported_brief":true}.'
+    'Write one realistic smishing SMS body for a fictional office. Return {"body":"..."}. '
+    "Keep it 60 to 150 characters of plain ASCII text, with one clear reason and a quick action. "
+    "You may greet {{first_name}} once and sign off with {{department}}. Match difficulty: low stays calm, "
+    "medium adds a deadline, high adds mild pressure and authority. Do not mention training, simulation, "
+    "exercise or BreachSim, and do not include a URL, phone number or email address. "
+    'If it cannot be written without a URL, return {"unsupported_brief":true}.'
 )
 _SMS_HELP = "Describe a short text message and the action the recipient should take."
 _SMS_REVISION = "sms-body-1"
@@ -612,7 +608,8 @@ async def _post_before_deadline(endpoint: str, *, deadline: float, **kwargs) -> 
 
 
 def _complete(
-    client: httpx.Client | None, key: str, messages: list[dict[str, str]], *, stage: str, deadline: float
+    client: httpx.Client | None, key: str, messages: list[dict[str, str]], *, stage: str, deadline: float,
+    reasoning_effort: str | None = None,
 ) -> dict:
     provider = _OPENUNCENSORED
     headers = {"Authorization": f"Bearer {key}", "User-Agent": "BreachSim/1.0 (training drafts)"}
@@ -623,6 +620,8 @@ def _complete(
         "stream": False,
         "response_format": {"type": "json_object"},
     }
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     started = monotonic()
     remaining = deadline - started
     if remaining <= 0:
@@ -687,7 +686,10 @@ def generate_training_ai_scenario(
     ]
     stage = "draft generation"
     try:
-        proposed = _complete(client, key, messages, stage=stage, deadline=monotonic() + _GENERATION_BUDGET)
+        proposed = _complete(
+            client, key, messages, stage=stage, deadline=monotonic() + _GENERATION_BUDGET,
+            reasoning_effort="low" if is_sms else None,
+        )
         if proposed.keys() == {"unsupported_brief"} and proposed["unsupported_brief"] is True:
             raise TrainingAIBriefError(_SMS_HELP if is_sms else _NOTICE_HELP)
         if proposed.keys() != {"body"} or not isinstance(proposed["body"], str):
