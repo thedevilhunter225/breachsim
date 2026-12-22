@@ -170,7 +170,7 @@ export function SettingsConsole() {
 
   const gmailSmtp = email.smtp_host?.trim().toLowerCase() === "smtp.gmail.com";
   const showInboxTest = demoMode || inboxTestAvailable;
-  const showSmsTest = demoMode || (sms.sms_provider_enabled && sms.sms_provider_mode === "android_demo");
+  const showSmsTest = true;
   const visibleTabs = TABS.filter(({ key }) => {
     if (key === "operators") return session?.user.roles.includes("admin");
     if (key === "email") return showInboxTest;
@@ -606,7 +606,7 @@ export function SettingsConsole() {
         <section className="card p-5 md:p-6">
           <SectionHeader
             title="SMS delivery"
-            subtitle="Use a local Android phone for a tightly limited, link-free delivery demo."
+            subtitle="Send simulated SMS through Infobip, Twilio or a local Android demo."
           />
 
           <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -627,7 +627,10 @@ export function SettingsConsole() {
                   setSms({
                     ...sms,
                     sms_provider_mode: event.target.value,
-                    sms_api_base_url: event.target.value === "android_demo" ? "" : defaultSms.sms_api_base_url,
+                    sms_api_base_url:
+                      event.target.value === "android_demo" || event.target.value === "infobip"
+                        ? ""
+                        : defaultSms.sms_api_base_url,
                     sms_account_sid: "",
                     sms_auth_token: "",
                     has_auth_token: false,
@@ -636,26 +639,45 @@ export function SettingsConsole() {
                 }
               >
                 <option value="sandbox">Sandbox (preview only)</option>
+                <option value="infobip">Infobip</option>
                 <option value="android_demo">Android phone (SMS-only demo)</option>
                 <option value="lab">Legacy API lab</option>
               </select>
             </div>
             <TextField
               id="sms-base"
-              label={sms.sms_provider_mode === "android_demo" ? "Phone LAN URL" : "API base URL"}
+              label={
+                sms.sms_provider_mode === "android_demo"
+                  ? "Phone LAN URL"
+                  : sms.sms_provider_mode === "infobip"
+                    ? "Infobip base URL"
+                    : "API base URL"
+              }
               value={sms.sms_api_base_url ?? ""}
-              placeholder={sms.sms_provider_mode === "android_demo" ? "http://192.168.1.100:8080" : "https://api.twilio.com/2010-04-01"}
+              placeholder={
+                sms.sms_provider_mode === "android_demo"
+                  ? "http://192.168.1.100:8080"
+                  : sms.sms_provider_mode === "infobip"
+                    ? "https://xxxxx.api.infobip.com"
+                    : "https://api.twilio.com/2010-04-01"
+              }
               onChange={(value) => setSms({ ...sms, sms_api_base_url: value })}
             />
-            <TextField
-              id="sms-sid"
-              label={sms.sms_provider_mode === "android_demo" ? "Phone gateway username" : "Account SID"}
-              value={sms.sms_account_sid ?? ""}
-              onChange={(value) => setSms({ ...sms, sms_account_sid: value })}
-            />
+            {sms.sms_provider_mode !== "infobip" ? (
+              <TextField
+                id="sms-sid"
+                label={sms.sms_provider_mode === "android_demo" ? "Phone gateway username" : "Account SID"}
+                value={sms.sms_account_sid ?? ""}
+                onChange={(value) => setSms({ ...sms, sms_account_sid: value })}
+              />
+            ) : null}
             <div>
               <label className="field-label" htmlFor="sms-token">
-                {sms.sms_provider_mode === "android_demo" ? "Phone gateway password" : "Auth token"}
+                {sms.sms_provider_mode === "android_demo"
+                  ? "Phone gateway password"
+                  : sms.sms_provider_mode === "infobip"
+                    ? "API key"
+                    : "Auth token"}
               </label>
               <input
                 id="sms-token"
@@ -670,9 +692,9 @@ export function SettingsConsole() {
             {sms.sms_provider_mode !== "android_demo" ? (
               <TextField
                 id="sms-from"
-                label="From number"
+                label={sms.sms_provider_mode === "infobip" ? "Sender" : "From number"}
                 value={sms.sms_from_number ?? ""}
-                placeholder="+15550001111"
+                placeholder={sms.sms_provider_mode === "infobip" ? "InfoSMS" : "+15550001111"}
                 onChange={(value) => setSms({ ...sms, sms_from_number: value })}
               />
             ) : null}
@@ -760,8 +782,8 @@ export function SettingsConsole() {
             </div>
           ) : (
             <Hint>
-              Sandbox previews remain available. The legacy API lab is not approved for simulated phishing on
-              Twilio. Enterprise SMS remains disabled for this release.
+              Infobip sends campaign texts through its SMS 2 API. Twilio lab mode uses the Messages API. Both send
+              only to numbers on the allowlist above. Sandbox previews remain available without a provider.
             </Hint>
           )}
         </section>

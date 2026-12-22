@@ -43,7 +43,7 @@ from app.services.email_integration import fixed_lab_recipients, lab_email_trans
 from app.services.email_rendering import display_cta_text, greets_recipient, personalize_locally
 from app.services.events import create_event
 from app.services.policy_engine import get_or_create_policy
-from app.services.sms_integration import send_lab_sms, validate_sms_delivery_setup
+from app.services.sms_integration import send_sms, validate_sms_delivery_setup
 
 TOKEN_TTL_DAYS = 30
 
@@ -577,7 +577,9 @@ def _outbound_available(channel: Channel, organization: Organization | None) -> 
             and allowed.intersection(fixed_lab_recipients())
         )
     if channel == Channel.SMS:
-        return bool(organization.sms_provider_enabled and organization.sms_provider_mode == "lab")
+        return bool(
+            organization.sms_provider_enabled and organization.sms_provider_mode in {"lab", "infobip"}
+        )
     return False
 
 
@@ -703,7 +705,7 @@ def _qr_email_html(*, organization, employee, latest_version, scan_url: str) -> 
 
 
 def _deliver_sms_attempt(db: Session, *, organization, employee, attempt, token, latest_version, **_) -> str:
-    provider_message_id = send_lab_sms(
+    provider_message_id = send_sms(
         org=organization,
         recipient=employee.phone,
         body_text=personalize_locally(latest_version.body_copy, employee=employee, organization=organization),
@@ -711,7 +713,7 @@ def _deliver_sms_attempt(db: Session, *, organization, employee, attempt, token,
     )
     if provider_message_id:
         attempt.provider_message_id = provider_message_id
-    return "lab_sms"
+    return "infobip_sms" if organization.sms_provider_mode == "infobip" else "lab_sms"
 
 
 def _activate_in_platform_attempt(db: Session, *, campaign, attempt, token, **_) -> str:

@@ -7,6 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.models.enums import Channel
+from app.schemas.integrations import SmsIntegrationUpdate
 from app.services import delivery, email_integration, sms_integration
 
 
@@ -185,6 +186,97 @@ def test_twilio_lab_adapter_sends_only_to_an_allowlisted_number(monkeypatch):
     assert captured["url"].endswith("/Accounts/ACsynthetic/Messages.json")
     assert captured["data"]["To"] == "+15550002222"
     assert captured["auth"] == ("ACsynthetic", "test-only-token")
+
+
+def test_infobip_adapter_sends_sms_2_text_advanced_request(monkeypatch):
+    captured: dict = {}
+
+    def fake_post(url, *, headers, json, timeout):
+        captured.update({"url": url, "headers": headers, "json": json, "timeout": timeout})
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"messages": [{"messageId": "infobip-msg-1", "status": {"name": "PENDING_ENROUTE"}}]},
+        )
+
+    monkeypatch.setattr(sms_integration.httpx, "post", fake_post)
+    org = SimpleNamespace(
+        sms_provider_enabled=True,
+        sms_provider_mode="infobip",
+        sms_api_base_url="https://abc123.api.infobip.com",
+        sms_account_sid=None,
+        sms_auth_token="test-only-app-key",
+        sms_from_number="InfoSMS",
+        sms_recipient_allowlist=["+923001234567"],
+    )
+
+    with pytest.raises(HTTPException, match="not in the lab SMS allowlist"):
+        sms_integration.send_sms(
+            org=org,
+            recipient="+923009999999",
+            body_text="Synthetic test",
+            cta_url="https://training.example.test/only-for-testing",
+        )
+    assert captured == {}
+
+    message_id = sms_integration.send_sms(
+        org=org,
+        recipient="+92 (300) 123-4567",
+        body_text="  Synthetic test  ",
+        cta_url="https://training.example.test/only-for-testing",
+    )
+    assert message_id == "infobip-msg-1"
+    assert captured["url"] == "https://abc123.api.infobip.com/sms/2/text/advanced"
+    assert captured["headers"]["Authorization"] == "App test-only-app-key"
+    assert captured["json"] == {
+        "messages": [
+            {
+                "destinations": [{"to": "923001234567"}],
+                "from": "InfoSMS",
+                "text": "Synthetic test https://training.example.test/only-for-testing",
+            }
+        ]
+    }
+
+
+def test_infobip_configuration_keeps_alphanumeric_sender_and_requires_base_url():
+    org = SimpleNamespace(
+        sms_provider_enabled=False,
+        sms_provider_mode="sandbox",
+        sms_api_base_url=None,
+        sms_account_sid=None,
+        sms_auth_token=None,
+        sms_from_number=None,
+        sms_recipient_allowlist=[],
+    )
+    sms_integration.update_sms_integration(
+        org,
+        SmsIntegrationUpdate(
+            sms_provider_enabled=True,
+            sms_provider_mode="infobip",
+            sms_api_base_url="https://abc123.api.infobip.com/",
+            sms_account_sid="ignored",
+            sms_auth_token="test-only-app-key",
+            sms_from_number="InfoSMS",
+            sms_recipient_allowlist=["+92 300 1234567"],
+        ),
+    )
+    assert org.sms_api_base_url == "https://abc123.api.infobip.com"
+    assert org.sms_from_number == "InfoSMS"
+    assert org.sms_recipient_allowlist == ["+923001234567"]
+    sms_integration.validate_sms_delivery_setup(org)
+
+    org.sms_api_base_url = None
+    with pytest.raises(HTTPException, match="sms_api_base_url"):
+        sms_integration.validate_sms_delivery_setup(org)
+
+
+def test_outbound_sms_available_for_infobip_only_when_enabled(monkeypatch):
+    monkeypatch.setattr(delivery, "is_production_environment", lambda environment: False)
+    org = SimpleNamespace(sms_provider_enabled=True, sms_provider_mode="infobip")
+    assert delivery._outbound_available(Channel.SMS, org) is True
+    org.sms_provider_enabled = False
+    assert delivery._outbound_available(Channel.SMS, org) is False
 
 
 def test_android_demo_sends_fixed_link_free_sms_only_to_allowlist(monkeypatch):

@@ -149,8 +149,9 @@ export function CampaignsConsole() {
     setEmailTestAvailable(emailTest.available);
     setSmsReady(Boolean(
       smsIntegration?.sms_provider_enabled &&
-      smsIntegration.sms_provider_mode === "lab" &&
-      smsIntegration.sms_account_sid &&
+      (smsIntegration.sms_provider_mode === "lab" || smsIntegration.sms_provider_mode === "infobip") &&
+      (smsIntegration.sms_provider_mode !== "lab" || Boolean(smsIntegration.sms_account_sid)) &&
+      (smsIntegration.sms_provider_mode !== "infobip" || Boolean(smsIntegration.sms_api_base_url)) &&
       smsIntegration.sms_from_number &&
       smsIntegration.has_auth_token &&
       smsIntegration.sms_recipient_allowlist.length,
