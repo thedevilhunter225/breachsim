@@ -354,7 +354,7 @@ export function CampaignsConsole() {
                   <span className="block text-sm font-semibold text-ink">Send to employees</span>
                   <span className="mt-1 block text-xs leading-5 text-muted">
                     Use a verified landing domain and an authorized sender for approved Email and QR campaigns, or a
-                    configured Twilio integration for SMS.
+                    configured SMS provider (Infobip or Twilio) for SMS.
                   </span>
                 </span>
               </label>
@@ -366,7 +366,7 @@ export function CampaignsConsole() {
               ) : null}
               {!form.sandbox_mode && form.channel === "sms" ? (
                 <p className="mt-4 text-xs leading-5 text-muted">
-                  SMS messages are sent through the configured Twilio integration to numbers on the workspace allowlist.
+                  SMS messages are sent through the configured SMS provider to numbers on the workspace allowlist.
                   {!smsReady ? " Enable the SMS integration in Settings first." : ""}
                 </p>
               ) : null}
