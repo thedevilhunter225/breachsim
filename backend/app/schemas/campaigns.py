@@ -62,6 +62,17 @@ class CampaignRead(BaseModel):
     second_approved_by_user_id: uuid.UUID | None = None
 
 
+class CampaignRecipientPreviewRead(BaseModel):
+    employee_id: uuid.UUID
+    preview_payload: dict[str, Any]
+
+
+class CampaignContentPreviewRead(BaseModel):
+    campaign_id: uuid.UUID
+    channel: Channel
+    recipients: list[CampaignRecipientPreviewRead]
+
+
 class DeliveryAttemptRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

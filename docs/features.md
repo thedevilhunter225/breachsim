@@ -135,7 +135,7 @@ provider layer.
 | 5.8 | Risk banding with severity colour-coding | Working |
 | 5.9 | Weekly event-volume trend | Working |
 | 5.10 | Adaptive recommendations: weakest channel, triggers, next theme, retest window | Working |
-| 5.11 | Estimated fall likelihood, priority and confidence scoring | Working |
+| 5.11 | Risk indicator based on the measured employee score, with priority and confidence scored separately | Working |
 | 5.12 | Cold-start recommendations from role context | Working |
 
 ---

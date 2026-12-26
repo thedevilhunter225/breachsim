@@ -254,7 +254,7 @@ export function EmployeesConsole() {
       <section className="grid gap-3 sm:grid-cols-3">
         <DirectoryStat icon={UsersRound} label="Employees" value={employees.length} />
         <DirectoryStat icon={Building2} label="Departments" value={departments.length} />
-        <DirectoryStat icon={ShieldAlert} label="Elevated risk" value={employees.filter((employee) => employee.risk_score >= 60).length} />
+        <DirectoryStat icon={ShieldAlert} label="High risk" value={employees.filter((employee) => employee.risk_score >= 50).length} />
       </section>
 
       {actionError ? <div role="alert" className="rounded-2xl bg-breach/8 px-4 py-3 text-sm text-breach">{actionError}</div> : null}

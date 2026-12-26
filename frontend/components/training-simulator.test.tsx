@@ -8,6 +8,31 @@ import { revealForDecision, TrainingSimulator } from "./training-simulator";
 afterEach(() => vi.restoreAllMocks());
 
 describe("assessment-only campaign landing", () => {
+  it("routes an older live SMS link through its scoring entry once", async () => {
+    const token = "synthetic-sms-token";
+    vi.spyOn(api, "getTrainingToken").mockResolvedValue({
+      token, landing_type: "sms", training_banner: "", assessment_only: false,
+      assessment_entry_path: null, entry_redirect_path: `/s/${token}`, sandbox_preview: false,
+    });
+    const params = Promise.resolve({ token });
+    await expect(TrainingPage({ params, searchParams: Promise.resolve({}) })).rejects.toMatchObject({
+      digest: expect.stringContaining(`;/s/${token};`),
+    });
+    const html = renderToStaticMarkup(await TrainingPage({ params, searchParams: Promise.resolve({ entry: "sms" }) }));
+    expect(html).toContain("Mobile verification");
+  });
+
+  it("shows an expired-link message without mounting the simulator", async () => {
+    const token = "expired-training-token";
+    vi.spyOn(api, "getTrainingToken").mockResolvedValue({
+      token, landing_type: "sms", training_banner: "", assessment_only: false,
+      assessment_entry_path: null, sandbox_preview: true, unavailable: true,
+    });
+    const html = renderToStaticMarkup(await TrainingPage({ params: Promise.resolve({ token }), searchParams: Promise.resolve({}) }));
+    expect(html).toContain("This link is no longer active");
+    expect(html).not.toContain("Event timeline");
+  });
+
   it.each([false, true])("renders a receipt for sandbox=%s without mounting the simulator", async (sandbox) => {
     const token = "test-exercise-token";
     vi.spyOn(api, "getTrainingToken").mockResolvedValue({

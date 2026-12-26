@@ -1,668 +1,393 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { Building2, ChevronDown, Gauge, RefreshCw, Search, ShieldAlert, TrendingDown, UsersRound } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
 
 import { TrendChart } from "@/components/charts";
-import { Panel } from "@/components/panel";
 import { DataState } from "@/components/data-state";
-import { StatusBadge } from "@/components/status-badge";
+import { insightChannels, InsightsHeader, InsightsStats } from "@/components/insights-ui";
 import { useSession } from "@/components/session-provider";
+import { StatusBadge } from "@/components/status-badge";
+import { useTheme } from "@/components/theme-provider";
 import {
-  DepartmentBehaviorReport,
-  Employee,
-  EmployeeRiskReport,
-  getEmployeeReport,
-  getEmployees,
-  getRiskIntelligence,
-  RiskIntelligenceData,
+  getEmployeeReport, getRiskIntelligence,
+  type DepartmentBehaviorReport, type EmployeeRiskReport, type EmployeeRiskSummary, type RiskIntelligenceData,
 } from "@/lib/client-api";
 import { latestPerDay } from "@/lib/series";
 
+const labelMap: Record<string, string> = {
+  provider_accepted: "Accepted by provider", delivered: "Delivery recorded", bounced: "Bounced",
+  clicked_link: "Link clicked", scanned_qr: "QR code scanned", clicked_report: "Message reported",
+  training_completed: "Training completed", submitted_form_boolean: "Form submitted",
+  visited_landing_page: "Page visited", opened_email: "Email opened", replied_sms: "SMS reply",
+  repeated_failures: "Repeated risky actions", completion_trend: "Training credits",
+  recent_improvement: "Recent protective actions",
+};
+
+function eventLabel(key: string) {
+  return labelMap[key] ?? key.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+}
+
+function when(timestamp?: string | null) {
+  return timestamp ? new Date(timestamp).toLocaleString(undefined, {
+    day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+  }) : "None yet";
+}
+
+function Rate({ value, denominator }: { value: number; denominator: number }) {
+  return denominator > 0 ? <>{value}%</> : <span aria-label="No eligible recipients" className="text-muted">—</span>;
+}
+
+function hasReportRate(row: DepartmentBehaviorReport) {
+  return (row.reportable_recipients ?? 0) > 0;
+}
+
+function Score({ value }: { value: number }) {
+  const band = value >= 75 ? "Critical" : value >= 50 ? "High" : value >= 25 ? "Moderate" : "Low";
+  const color = { Low: "bg-signal", Moderate: "bg-brand-500", High: "bg-caution", Critical: "bg-breach" }[band];
+  return (
+    <div className="inline-flex items-center gap-3 text-ink">
+      <div className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-surface-sunken sm:block" aria-hidden>
+        <div className={`h-full rounded-full ${color}`} style={{ width: `${value}%` }} />
+      </div>
+      <span className="numeric whitespace-nowrap font-semibold">{Number(value.toFixed(1))}<span className="font-normal text-muted">/100</span></span>
+      <span className="sr-only">{band} risk</span>
+    </div>
+  );
+}
+
 export function RiskIntelligenceConsole() {
   const { session } = useSession();
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [riskIntel, setRiskIntel] = useState<RiskIntelligenceData | null>(null);
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
-  const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>("");
-  const [employeeReport, setEmployeeReport] = useState<EmployeeRiskReport | null>(null);
-  const [employeeLoading, setEmployeeLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [reportError, setReportError] = useState<string | null>(null);
+  if (!session) return <DataState label="Risk insights" />;
+  return <RiskWorkspace key={`${session.user.organization_id}-${session.user.id}`} token={session.access_token} />;
+}
+
+function RiskWorkspace({ token }: { token: string }) {
+  const [data, setData] = useState<RiskIntelligenceData | null>(null);
   const [reload, setReload] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () => setReload((n) => n + 1);
 
   useEffect(() => {
-    if (!session) return;
-    setLoadError(null);
-    void loadRiskIntelligence().catch(() => setLoadError("We couldn't retrieve risk insights. Check your connection and try again."));
-  }, [session, reload]);
+    let current = true;
+    setLoading(true);
+    setError(null);
+    void getRiskIntelligence(token)
+      .then((result) => { if (current) setData(result); })
+      .catch(() => { if (current) setError("We couldn’t load the latest risk scores. Please try again."); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [token, reload]);
 
-  useEffect(() => {
-    if (!session || !selectedEmployeeId) {
-      setEmployeeReport(null);
-      return;
-    }
-
-    setEmployeeLoading(true);
-    setReportError(null);
-    void getEmployeeReport(session.access_token, selectedEmployeeId)
-      .then(setEmployeeReport)
-      .catch(() => { setEmployeeReport(null); setReportError("This employee's report could not be loaded. Refresh the page to retry."); })
-      .finally(() => setEmployeeLoading(false));
-  }, [session, selectedEmployeeId]);
-
-  async function loadRiskIntelligence() {
-    if (!session) return;
-    const [employeeRows, intelligence] = await Promise.all([
-      getEmployees(session.access_token),
-      getRiskIntelligence(session.access_token),
-    ]);
-
-    const sortedEmployees = [...employeeRows].sort((left, right) => right.risk_score - left.risk_score);
-    setEmployees(sortedEmployees);
-    setRiskIntel(intelligence);
-    setSelectedEmployeeId((current) => current || sortedEmployees[0]?.id || "");
-    setSelectedDepartmentId((current) => current || intelligence.department_reports[0]?.department_id || "");
-  }
-
-  const selectedDepartment = useMemo<DepartmentBehaviorReport | null>(() => {
-    if (!riskIntel) return null;
-    return (
-      riskIntel.department_reports.find((report) => report.department_id === selectedDepartmentId)
-      ?? riskIntel.department_reports[0]
-      ?? null
-    );
-  }, [riskIntel, selectedDepartmentId]);
-
-  if (!riskIntel) {
-    return <DataState label="Risk insights" error={loadError} onRetry={() => setReload((value) => value + 1)} />;
-  }
-
-  const noDirectory = employees.length === 0;
-  const topRecommendation = riskIntel.adaptive_recommendations?.[0] ?? null;
+  if (!data) return <DataState label="Risk insights" error={error} onRetry={refresh} />;
+  const { overview } = data;
 
   return (
-    <>
-      {reportError ? <div className="workspace-error" role="alert">{reportError}</div> : null}
-      <section className="workspace-page-header">
-        <div className="grid gap-5 lg:grid-cols-[1fr_auto] lg:items-center">
-          <div>
-            <div className="section-title">Adaptive intelligence</div>
-            <h1 className="display-font mt-2 text-2xl font-semibold tracking-[-0.035em] text-ink">Human risk engine</h1>
-            <p className="mt-1.5 max-w-2xl text-sm text-slate">Explainable employee risk, department exposure and evidence-based retesting.</p>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-3 lg:min-w-[620px]">
-            <HeroPill label="Priority Employee" value={topRecommendation?.employee_name ?? employees[0]?.full_name ?? "No employees yet"} />
-            <HeroPill label="Priority Department" value={selectedDepartment?.department ?? "No departments yet"} />
-            <HeroPill label="Next Test" value={topRecommendation ? `${topRecommendation.recommended_channel.toUpperCase()} / ${topRecommendation.recommended_theme}` : "Run first campaign"} />
-          </div>
-        </div>
-      </section>
+    <div className="min-w-0 space-y-5">
+      <InsightsHeader title="Risk insights" description="Review employee scores, the actions behind them and department trends."
+        actions={
+          <button type="button" className="btn-secondary btn-sm" onClick={refresh} disabled={loading}>
+            <RefreshCw size={14} aria-hidden className={loading ? "animate-spin" : ""} />
+            {loading ? "Refreshing…" : "Refresh"}
+          </button>
+        }
+      />
+      {error && <p role="alert" className="workspace-error">{error} Showing the previous results.</p>}
+      <InsightsStats items={[
+        { label: "Employees", value: overview.monitored_employees, icon: UsersRound, detail: "Active in this workspace" },
+        { label: "Average risk", value: overview.monitored_employees ? `${overview.average_risk_score}/100` : "—",
+          icon: Gauge, detail: "Across active employees" },
+        { label: "High or critical", value: overview.high_risk_employees, icon: ShieldAlert, detail: "Scores of 50 or above" },
+        { label: "Improving", value: overview.improving_employees, icon: TrendingDown, detail: "Below their first recorded score" },
+      ]} />
+      <RiskDirectory data={data} token={token} />
+    </div>
+  );
+}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-        <OverviewCard label="Monitored Employees" value={riskIntel.overview.monitored_employees} tone="ink" detail="Active directory users." />
-        <OverviewCard label="High Risk Employees" value={riskIntel.overview.high_risk_employees} tone="ember" detail="Employees in the elevated band." />
-        <OverviewCard label="Average Risk Score" value={`${riskIntel.overview.average_risk_score}/100`} tone="tide" detail="Organization-wide average." />
-        <OverviewCard label="Improving Employees" value={riskIntel.overview.improving_employees} tone="moss" detail="Scores trending downward." />
-        <OverviewCard label="Flagged Departments" value={riskIntel.overview.departments_flagged} tone="ember" detail="Teams with concentrated risk." />
+export function RiskDirectory({ data, token }: { data: RiskIntelligenceData; token: string }) {
+  const [teams, setTeams] = useState(false);
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState("");
+  const [limit, setLimit] = useState(20);
+  // Use the full workspace so a search or page change never moves columns.
+  const showDepartmentRates = data.department_reports.some(hasReportRate);
+  const showEmployeeReports = showDepartmentRates || data.department_reports.some((row) => row.report_events > 0)
+    || data.employee_summaries.some((row) => row.reports > 0);
+  const lastInteraction = showEmployeeReports ? "hidden xl:table-cell" : "hidden md:table-cell";
+  const search = query.trim().toLowerCase();
+  const employees = data.employee_summaries.filter((row) =>
+    [row.employee_name, row.department].some((field) => field?.toLowerCase().includes(search)));
+  const departments = data.department_reports.filter((row) => row.department.toLowerCase().includes(search));
+  const matches = teams ? departments : employees;
+  const switchView = (showTeams: boolean) => {
+    setTeams(showTeams);
+    setQuery("");
+    setExpanded("");
+    setLimit(20);
+  };
+  const toggle = (id: string) => setExpanded((current) => current === id ? "" : id);
+
+  return (
+    <section className="card overflow-hidden" aria-label="Risk by employee or department">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-5">
+        <div className="inline-flex rounded-lg border border-line bg-surface-muted p-1" role="group" aria-label="Risk view">
+          {[{ name: "Employees", icon: UsersRound, active: !teams }, { name: "Departments", icon: Building2, active: teams }].map(({ name, icon: Icon, active }) => (
+            <button key={name} type="button" aria-pressed={active} onClick={() => switchView(name === "Departments")}
+              className="inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-[13px] font-medium text-muted hover:text-ink aria-pressed:bg-surface aria-pressed:text-ink aria-pressed:shadow-xs">
+              <Icon size={15} aria-hidden className={active ? "text-brand-500" : ""} />{name}
+            </button>
+          ))}
+        </div>
+        <div className="relative w-full sm:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" size={15} aria-hidden />
+          <input className="field !pl-9" type="search" value={query} aria-label={teams ? "Search departments" : "Search employees"}
+            placeholder={teams ? "Search departments" : "Search by name or department"}
+            onChange={(event) => { setQuery(event.target.value); setExpanded(""); setLimit(20); }} />
+        </div>
       </div>
-
-      <Panel>
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <div className="section-title">Adaptive Risk Engine</div>
-            <h2 className="display-font mt-2 text-xl font-semibold tracking-[-0.03em] text-ink">Priority retest queue</h2>
-            <p className="mt-1.5 max-w-3xl text-sm leading-6 text-slate">Ranked from campaign behavior, weak triggers, training response and recency.</p>
-          </div>
-          <Link href="/scenario-lab" className="app-primary-button">
-            Create recommended scenario
-          </Link>
+      {teams ? (
+        <p className="px-5 pb-4 text-[13px] text-muted">
+          {data.overview.departments_flagged} of {data.department_reports.length} departments have an average score of 50 or above.
+        </p>
+      ) : !data.can_view_identities && data.employee_summaries.length > 0 ? (
+        <p className="px-5 pb-4 text-[13px] text-muted">Employee names are hidden in this view.</p>
+      ) : null}
+      {matches.length === 0 ? (
+        <div role="status" className="border-t border-line px-5 py-12 text-center text-sm text-muted">
+          {search ? <>No results for “{query}”. <button type="button" className="workspace-text-link" onClick={() => setQuery("")}>Clear search</button></>
+            : teams ? "No departments in this workspace." : "No active employees in this workspace."}
         </div>
-
-        <div className={(riskIntel.adaptive_recommendations ?? []).length > 1 ? "mt-6 grid gap-4 xl:grid-cols-2" : "mt-6 grid gap-4"}>
-          {(riskIntel.adaptive_recommendations ?? []).length ? (
-            riskIntel.adaptive_recommendations.slice(0, 4).map((recommendation) => (
-              <section key={recommendation.employee_id} className="rounded-xl border border-ink/10 bg-white/85 p-4 md:p-5">
-                <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-                  <div>
-                    <div className="text-xs uppercase tracking-[0.18em] text-slate">Target Employee</div>
-                    <h4 className="mt-2 display-font text-xl font-semibold text-ink">{recommendation.employee_name}</h4>
-                    <p className="mt-1 text-sm text-slate">{recommendation.employee_email}</p>
-                  </div>
-                  <div className="rounded-xl bg-ember/10 px-4 py-3 text-center">
-                    <div className="text-xs uppercase tracking-[0.16em] text-ember">Predicted Risk</div>
-                    <div className="mt-1 text-2xl font-semibold text-ember">{recommendation.estimated_fall_likelihood}%</div>
-                  </div>
-                </div>
-
-                <div className="mt-5 grid gap-3 md:grid-cols-3">
-                  <AiSignal label="Priority" value={`${recommendation.priority_score}/100`} />
-                  <AiSignal label="Confidence" value={`${recommendation.confidence}%`} />
-                  <AiSignal label="Risk Band" value={humanizeKey(recommendation.risk_band)} />
-                </div>
-
-                <div className="mt-3 grid gap-3 md:grid-cols-4">
-                  <AiSignal label="Weak Channel" value={recommendation.weak_channel.toUpperCase()} />
-                  <AiSignal label="Next Theme" value={recommendation.recommended_theme} />
-                  <AiSignal label="Difficulty" value={recommendation.recommended_difficulty.toUpperCase()} />
-                  <AiSignal label="Retest Window" value={`${recommendation.retest_window_days} days`} />
-                </div>
-
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {recommendation.weak_triggers.map((trigger) => (
-                    <span key={trigger} className="rounded-full bg-tide/10 px-3 py-1 text-xs font-semibold text-tide">
-                      {humanizeKey(trigger)}
-                    </span>
-                  ))}
-                </div>
-
-                <div className="mt-4 grid gap-3 md:grid-cols-2">
-                  <div className="rounded-2xl border border-ink/10 bg-white px-4 py-3">
-                    <div className="text-xs uppercase tracking-[0.18em] text-slate">Recommended Action</div>
-                    <p className="mt-2 text-sm leading-7 text-ink">{recommendation.recommended_action}</p>
-                  </div>
-                  <div className="rounded-2xl border border-ink/10 bg-white px-4 py-3">
-                    <div className="text-xs uppercase tracking-[0.18em] text-slate">Learning Objective</div>
-                    <p className="mt-2 text-sm leading-7 text-ink">{recommendation.learning_objective}</p>
-                  </div>
-                </div>
-
-                <p className="mt-4 text-sm leading-6 text-slate">{recommendation.rationale}</p>
-
-                <div className="mt-4 rounded-lg bg-sand px-4 py-3 text-sm text-slate">
-                  <span className="font-semibold text-ink">Evidence:</span> {recommendation.evidence.join(" / ")}
-                </div>
-
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {Object.entries(recommendation.reason_breakdown).map(([reason, value]) => (
-                    <span key={reason} className="rounded-full border border-ink/10 bg-white px-3 py-1.5 text-xs font-semibold text-slate">
-                      {humanizeKey(reason)}: {value}
-                    </span>
-                  ))}
-                </div>
-              </section>
-            ))
-          ) : (
-            <div className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5 text-sm leading-7 text-slate">
-              No AI recommendations yet. Add employees and run at least one campaign; after clicks, QR scans, reports, or training events, the adaptive engine will recommend the next best simulation.
-            </div>
-          )}
-        </div>
-      </Panel>
-
-      {noDirectory ? (
-        <Panel>
-          <div className="grid gap-6 xl:grid-cols-[0.9fr_1.1fr]">
-            <div>
-              <div className="section-title">First Run</div>
-              <h3 className="mt-4 text-3xl font-semibold">No employees or departments are preloaded anymore</h3>
-              <p className="mt-3 text-sm leading-7 text-slate">
-                This instance now starts like a real company workspace. The admin creates departments, adds employees, then launches campaigns. Risk intelligence becomes active after people are added and events start arriving.
-              </p>
-              <div className="mt-5 flex flex-wrap gap-3">
-                <Link href="/employees" className="rounded-[1.5rem] bg-ink px-4 py-3 text-sm font-semibold text-mist">
-                  Open Directory Setup
-                </Link>
-                <Link href="/scenario-lab" className="rounded-[1.5rem] border border-ink/10 bg-white px-4 py-3 text-sm font-semibold text-ink">
-                  Open Scenario Lab
-                </Link>
-              </div>
-            </div>
-            <div className="grid gap-4">
-              <OnboardingStep step="1" title="Create departments" description="Add the company teams first so employees can be assigned correctly." />
-              <OnboardingStep step="2" title="Import or add employees" description="Use the directory page for manual onboarding or CSV import." />
-              <OnboardingStep step="3" title="Launch a simulation" description="Once the first employee interacts, this page starts showing risk movement and behavior trends." />
-            </div>
-          </div>
-        </Panel>
+      ) : teams ? (
+        <DepartmentRows rows={departments.slice(0, limit)} expanded={expanded} toggle={toggle} showReportRate={showDepartmentRates} />
       ) : (
-        <>
-          <Panel>
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-              <div>
-                <div className="section-title">Employee Intelligence</div>
-                <h3 className="display-font mt-2 text-xl font-semibold tracking-[-0.03em] text-ink">Employee behavior over time</h3>
-              </div>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                <label className="flex min-w-[320px] flex-col gap-2 text-xs uppercase tracking-[0.18em] text-slate">
-                  Select Employee
-                  <select
-                    value={selectedEmployeeId}
-                    onChange={(event) => setSelectedEmployeeId(event.target.value)}
-                    className="rounded-2xl border border-ink/10 bg-white px-4 py-3 text-sm font-medium text-ink outline-none"
-                  >
-                    {employees.map((employee) => (
-                      <option key={employee.id} value={employee.id}>
-                        {employee.full_name} / {employee.email}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button onClick={() => void loadRiskIntelligence()} className="rounded-2xl border border-ink/10 bg-white px-4 py-3 text-sm font-semibold text-ink">
-                  Refresh
-                </button>
-              </div>
-            </div>
-
-            {!employeeReport || employeeLoading ? (
-              <div className="mt-6 rounded-[1.5rem] bg-white/70 px-4 py-8 text-sm text-slate">Loading employee report...</div>
-            ) : (
-              <div className="mt-6 grid gap-4 xl:grid-cols-[320px_1fr]">
-                <div className="grid gap-4">
-                  <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                    <div className="text-xs uppercase tracking-[0.18em] text-slate">Selected Employee</div>
-                    <h4 className="mt-3 text-2xl font-semibold text-ink">{employeeReport.employee.full_name}</h4>
-                    <p className="mt-2 text-sm leading-7 text-slate">
-                      {employeeReport.employee.email}<br />
-                      {employeeReport.employee.department_name ?? "No department"} - {employeeReport.employee.role_title}
-                    </p>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <StatusBadge value={employeeReport.employee.status} />
-                      <span className={`rounded-full px-3 py-1 text-xs font-semibold ${trendClassName(employeeReport.trend)}`}>
-                        {humanizeKey(employeeReport.trend)}
-                      </span>
-                    </div>
-                  </section>
-
-                  <section className="rounded-[1.5rem] border border-ink/10 bg-ink p-5 text-mist">
-                    <div className="text-xs uppercase tracking-[0.18em] text-mist/65">Current Score</div>
-                    <div className="mt-3 text-5xl font-semibold">{employeeReport.current_risk_score}</div>
-                    <p className="mt-3 text-sm leading-7 text-mist/70">
-                      This number updates after clicks, reports, QR scans, landing-page visits, and training completions.
-                    </p>
-                  </section>
-
-                  <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                    <div className="text-xs uppercase tracking-[0.18em] text-slate">Behavior Snapshot</div>
-                    <div className="mt-4 grid gap-3">
-                      <SummaryRow label="Opened Emails" value={employeeReport.behavior_summary.opened_emails} />
-                      <SummaryRow label="Clicked Links" value={employeeReport.behavior_summary.clicked_links} />
-                      <SummaryRow label="Reported Messages" value={employeeReport.behavior_summary.reported} />
-                      <SummaryRow label="Training Completed" value={employeeReport.behavior_summary.training_completed} />
-                      <SummaryRow
-                        label="Last Activity"
-                        value={employeeReport.behavior_summary.last_event_at ? formatDateTime(employeeReport.behavior_summary.last_event_at) : "No activity yet"}
-                      />
-                    </div>
-                  </section>
-                </div>
-
-                <div className="grid gap-4">
-                  <div className="grid gap-4 md:grid-cols-4">
-                    <SignalCard label="Visits" value={employeeReport.behavior_summary.visited_landing_pages} tone="tide" />
-                    <SignalCard label="Clicks" value={employeeReport.behavior_summary.clicked_links} tone="ember" />
-                    <SignalCard label="Reports" value={employeeReport.behavior_summary.reported} tone="moss" />
-                    <SignalCard label="Training" value={employeeReport.behavior_summary.training_completed} tone="ink" />
-                  </div>
-
-                  <div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
-                    <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-xs uppercase tracking-[0.18em] text-slate">Score Movement</div>
-                          <h4 className="mt-2 text-xl font-semibold text-ink">Risk score trend over time</h4>
-                        </div>
-                      </div>
-                      <div className="mt-4">
-                        {employeeReport.risk_history.length ? (
-                          <TrendChart data={latestPerDay(employeeReport.risk_history)} />
-                        ) : (
-                          <EmptyPlotMessage message="No score history exists yet. Once a simulation event is tracked, the chart begins plotting." />
-                        )}
-                      </div>
-                    </section>
-
-                    <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                      <div className="text-xs uppercase tracking-[0.18em] text-slate">Score Drivers</div>
-                      <h4 className="mt-2 text-xl font-semibold text-ink">Latest reasons behind the score</h4>
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        {Object.entries(employeeReport.latest_breakdown).filter(([, score]) => Number(score) !== 0).length ? (
-                          Object.entries(employeeReport.latest_breakdown).filter(([, score]) => Number(score) !== 0).map(([reason, score]) => (
-                            <span
-                              key={reason}
-                              className={`rounded-full px-3 py-2 text-sm font-semibold ${Number(score) > 0 ? "bg-ember/10 text-ember" : "bg-moss/15 text-moss"}`}
-                            >
-                              {humanizeKey(reason)} {Number(score) > 0 ? `+${score}` : score}
-                            </span>
-                          ))
-                        ) : (
-                          <span className="rounded-full bg-sand px-3 py-2 text-sm text-slate">No score changes recorded yet.</span>
-                        )}
-                      </div>
-                      <p className="mt-5 text-sm leading-7 text-slate">
-                        Positive behaviors like reporting and completing training reduce risk. High-risk actions like clicking, scanning, or continuing through a suspicious workflow increase it.
-                      </p>
-                    </section>
-                  </div>
-
-                  <div className="grid gap-4 xl:grid-cols-[1.1fr_0.9fr]">
-                    <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                      <div className="text-xs uppercase tracking-[0.18em] text-slate">Timeline</div>
-                      <h4 className="mt-2 text-xl font-semibold text-ink">Recent employee behavior</h4>
-                      <div className="mt-4 grid gap-3">
-                        {employeeReport.events.length ? (
-                          employeeReport.events.slice(0, 6).map((event) => (
-                            <div key={event.id} className="rounded-2xl border border-ink/10 bg-white px-4 py-3">
-                              <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-                                <div className="font-semibold text-ink">{humanizeKey(event.event_type)}</div>
-                                <div className="text-xs uppercase tracking-[0.18em] text-slate">
-                                  {event.channel ? `${event.channel} - ` : ""}
-                                  {formatDateTime(event.occurred_at)}
-                                </div>
-                              </div>
-                              <div className="mt-2 text-sm leading-7 text-slate">{formatMetadata(event.metadata)}</div>
-                            </div>
-                          ))
-                        ) : (
-                          <EmptyPlotMessage message="No tracked events exist yet for this employee." />
-                        )}
-                      </div>
-                    </section>
-
-                    <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                      <div className="text-xs uppercase tracking-[0.18em] text-slate">Training Response</div>
-                      <h4 className="mt-2 text-xl font-semibold text-ink">Assigned micro-training and retest status</h4>
-                      <div className="mt-4 grid gap-3">
-                        {employeeReport.training_assignments.length ? (
-                          employeeReport.training_assignments.slice(0, 3).map((assignment) => (
-                            <div key={assignment.id} className="rounded-2xl border border-ink/10 bg-white px-4 py-3">
-                              <div className="flex items-center justify-between gap-3">
-                                <div className="font-semibold text-ink">{assignment.module_title}</div>
-                                <StatusBadge value={assignment.status} />
-                              </div>
-                              <p className="mt-2 text-sm leading-7 text-slate">{assignment.module_body}</p>
-                              {assignment.retest_scheduled_for ? (
-                                <div className="mt-3 text-xs uppercase tracking-[0.18em] text-slate">
-                                  Retest scheduled: {formatDateTime(assignment.retest_scheduled_for)}
-                                </div>
-                              ) : null}
-                            </div>
-                          ))
-                        ) : (
-                          <EmptyPlotMessage message="No adaptive training has been assigned to this employee yet." />
-                        )}
-                      </div>
-                    </section>
-                  </div>
-                </div>
-              </div>
-            )}
-          </Panel>
-
-          <Panel>
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-              <div>
-                <div className="section-title">Department Intelligence</div>
-                <h3 className="display-font mt-2 text-xl font-semibold tracking-[-0.03em] text-ink">Department behavior report</h3>
-              </div>
-              <label className="flex min-w-[320px] flex-col gap-2 text-xs uppercase tracking-[0.18em] text-slate">
-                Select Department
-                <select
-                  value={selectedDepartmentId}
-                  onChange={(event) => setSelectedDepartmentId(event.target.value)}
-                  className="rounded-2xl border border-ink/10 bg-white px-4 py-3 text-sm font-medium text-ink outline-none"
-                >
-                  {riskIntel.department_reports.map((report) => (
-                    <option key={report.department_id} value={report.department_id}>
-                      {report.department} / Avg Risk {report.avg_risk_score.toFixed(1)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            {selectedDepartment ? (
-              <div className="mt-6 grid gap-4">
-                <div className="grid gap-4 xl:grid-cols-[300px_1fr]">
-                  <section className="grid gap-4 rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                    <div>
-                      <div className="text-xs uppercase tracking-[0.18em] text-slate">Selected Department</div>
-                      <h4 className="mt-3 text-3xl font-semibold text-ink">{selectedDepartment.department}</h4>
-                      <p className="mt-2 text-sm leading-7 text-slate">
-                        Department-level risk and behavior report built from phishing interaction events, reporting actions, and training completions.
-                      </p>
-                    </div>
-                    <div className={`rounded-[1.5rem] px-4 py-4 text-sm font-semibold ${riskTone(selectedDepartment.avg_risk_score)}`}>
-                      Department risk score: {selectedDepartment.avg_risk_score.toFixed(1)}
-                    </div>
-                    <div className="grid gap-3">
-                      <SummaryRow label="Employees" value={selectedDepartment.employee_count} />
-                      <SummaryRow label="Click Rate" value={`${selectedDepartment.click_rate}%`} />
-                      <SummaryRow label="Report Rate" value={`${selectedDepartment.report_rate}%`} />
-                      <SummaryRow label="Opened Email Rate" value={`${selectedDepartment.opened_email_rate}%`} />
-                      <SummaryRow label="Training Completions" value={selectedDepartment.training_completion_count} />
-                    </div>
-                  </section>
-
-                  <section className="grid gap-4">
-                    <div className="grid gap-4 md:grid-cols-4">
-                      <SignalCard label="Employees" value={selectedDepartment.employee_count} tone="ink" />
-                      <SignalCard label="Risky Actions" value={selectedDepartment.risky_interactions} tone="ember" />
-                      <SignalCard label="Reports" value={selectedDepartment.report_events} tone="moss" />
-                      <SignalCard label="Last Activity" value={selectedDepartment.last_activity_at ? shortDate(selectedDepartment.last_activity_at) : "None"} tone="tide" />
-                    </div>
-
-                    <div className="grid gap-4 xl:grid-cols-2">
-                      <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                        <div className="text-xs uppercase tracking-[0.18em] text-slate">Department Risk Trend</div>
-                        <h4 className="mt-2 text-xl font-semibold text-ink">How the average score is moving</h4>
-                        <div className="mt-4">
-                          <TrendChart data={selectedDepartment.risk_trend.map((point) => ({ date: point.date, value: point.value }))} />
-                        </div>
-                      </section>
-
-                      <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                        <div className="text-xs uppercase tracking-[0.18em] text-slate">Behavior Trend</div>
-                        <h4 className="mt-2 text-xl font-semibold text-ink">Interaction volume over the last week</h4>
-                        <div className="mt-4">
-                          <TrendChart data={selectedDepartment.behavior_trend.map((point) => ({ date: point.date, value: point.value }))} />
-                        </div>
-                      </section>
-                    </div>
-                  </section>
-                </div>
-
-                <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
-                  <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                    <div className="text-xs uppercase tracking-[0.18em] text-slate">Behavior Signals</div>
-                    <h4 className="mt-2 text-xl font-semibold text-ink">What is happening inside this team</h4>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      {selectedDepartment.top_behavior_signals.length ? (
-                        selectedDepartment.top_behavior_signals.map((signal) => (
-                          <span key={signal.label} className="rounded-full bg-sand px-3 py-2 text-sm font-semibold text-ink">
-                            {humanizeKey(signal.label)} {signal.value}
+        <div className="table-scroll">
+          <table className="data-table" aria-label="Employee risk scores">
+            <thead><tr>
+              <th scope="col">Employee</th><th scope="col">Risk indicator</th>
+              <th className="hidden md:table-cell" scope="col">Risky actions</th>
+              {showEmployeeReports && <th className="hidden md:table-cell" scope="col">Messages reported</th>}
+              <th className={lastInteraction} scope="col">Last interaction</th>
+              <th className="!w-9 !px-2" scope="col"><span className="sr-only">Details</span></th>
+            </tr></thead>
+            <tbody>
+              {employees.slice(0, limit).map((row) => {
+                const id = row.employee_id;
+                const open = expanded === id;
+                const guidance = data.adaptive_recommendations.find((item) => item.employee_id === id);
+                return (
+                  <Fragment key={id}>
+                    <tr className={open ? "bg-brand-500/5" : ""}>
+                      <td className="!pr-1">
+                        <button type="button" className="flex max-w-full items-center gap-3 text-left" onClick={() => toggle(id)} aria-expanded={open}>
+                          <span className="hidden h-8 w-8 shrink-0 place-items-center rounded-full bg-brand-500/10 text-xs font-semibold text-brand-500 sm:grid" aria-hidden>
+                            {row.employee_name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}
                           </span>
-                        ))
-                      ) : (
-                        <span className="rounded-full bg-sand px-3 py-2 text-sm text-slate">No department signals recorded yet.</span>
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            <span className="block font-semibold text-ink">{row.employee_name}</span>
+                            <span className="mt-0.5 block text-xs text-muted">{row.department || "No department"}</span>
+                          </span>
+                        </button>
+                      </td>
+                      <td><Score value={row.risk_score} /></td>
+                      <td className="numeric hidden md:table-cell">{row.risky_actions}</td>
+                      {showEmployeeReports && <td className="numeric hidden md:table-cell">{row.reports}</td>}
+                      <td className={`text-muted ${lastInteraction}`}>{when(row.last_interaction_at)}</td>
+                      <td className="!px-2"><Expand name={row.employee_name} open={open} toggle={() => toggle(id)} /></td>
+                    </tr>
+                    {open && <tr><td className="bg-surface-muted" colSpan={showEmployeeReports ? 6 : 5}>
+                      <InteractionCounts row={row} showReports={showEmployeeReports} />
+                      {row.risk_score > 0 && row.risky_actions > 0 && guidance?.learning_objective && (
+                        <p className="mt-3 text-sm text-muted"><strong className="font-medium text-ink">Training focus</strong> · {guidance.learning_objective}</p>
                       )}
-                    </div>
-                    <p className="mt-5 text-sm leading-7 text-slate">
-                      Use these signals to explain the dominant department behavior pattern, such as frequent clicks, consistent reporting, or low engagement with training.
-                    </p>
-                  </section>
-
-                  <section className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-                    <div className="text-xs uppercase tracking-[0.18em] text-slate">Department Scoreboard</div>
-                    <h4 className="mt-2 text-xl font-semibold text-ink">Compare every team at a glance</h4>
-                    <div className="mt-4 overflow-x-auto">
-                      <table className="min-w-full text-left text-sm">
-                        <thead className="text-slate">
-                          <tr>
-                            <th className="py-3 pr-4">Department</th>
-                            <th className="py-3 pr-4">Avg Risk</th>
-                            <th className="py-3 pr-4">Click</th>
-                            <th className="py-3 pr-4">Report</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {riskIntel.department_reports.map((report) => (
-                            <tr
-                              key={report.department_id}
-                              className={`border-t border-ink/10 ${report.department_id === selectedDepartment.department_id ? "bg-tide/10" : ""}`}
-                            >
-                              <td className="py-3 pr-4 font-semibold text-ink">{report.department}</td>
-                              <td className="py-3 pr-4">{report.avg_risk_score.toFixed(1)}</td>
-                              <td className="py-3 pr-4">{report.click_rate}%</td>
-                              <td className="py-3 pr-4">{report.report_rate}%</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-6 rounded-[1.5rem] bg-white/70 px-4 py-8 text-sm text-slate">
-                No department behavior data exists yet. Departments appear here once the admin creates them and employees start interacting with campaigns.
-              </div>
-            )}
-          </Panel>
-        </>
+                      {data.can_view_identities && <EmployeeDetail key={id} token={token} row={row} />}
+                    </td></tr>}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
-    </>
+      {matches.length > limit && <button type="button" className="btn-secondary btn-sm mx-5 my-3" onClick={() => setLimit((n) => n + 20)}>Show more</button>}
+      <div className="border-t border-line px-5 py-3 text-xs leading-5 text-muted">
+        {teams ? "Rates count each eligible recipient once per campaign. A dash means there’s no data for that metric."
+          : <>
+              <p>Scores start at 0. Risky actions raise the score. {showEmployeeReports ? "Reporting a message or completing training" : "Completing training"} can lower it. Previews and delivery updates add no points.</p>
+              {showEmployeeReports && <p>“Messages reported” counts each time an employee selects “Report suspicious” in BreachSim. Marking mail as spam in your inbox doesn’t count.</p>}
+            </>}
+      </div>
+    </section>
   );
 }
 
-function HeroPill({ label, value }: { label: string; value: string }) {
+function Expand({ name, open, toggle }: { name: string; open: boolean; toggle: () => void }) {
+  return <button type="button" aria-label={`Details for ${name}`} aria-expanded={open} onClick={toggle}
+    className="grid h-9 w-9 place-items-center rounded-md text-muted hover:bg-surface-sunken hover:text-ink">
+    <ChevronDown aria-hidden size={17} className={open ? "rotate-180" : ""} />
+  </button>;
+}
+
+function InteractionCounts({ row, showReports }: { row: EmployeeRiskSummary; showReports: boolean }) {
+  return <dl className={`grid grid-cols-2 gap-3 text-muted ${showReports ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
+    {[
+      ["Link clicks", row.link_clicks], ["QR scans", row.qr_scans],
+      ...(showReports ? [["Messages reported", row.reports]] : []),
+      ["Training completions", row.training_completed],
+    ].map(([label, value]) =>
+      <div key={label}><dt className="text-xs">{label}</dt><dd className="numeric mt-1 text-lg font-semibold text-ink">{value}</dd></div>)}
+  </dl>;
+}
+
+function EmployeeDetail({ token, row }: { token: string; row: EmployeeRiskSummary }) {
+  const [report, setReport] = useState<EmployeeRiskReport | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const { theme } = useTheme();
+
+  useEffect(() => {
+    let current = true;
+    setReport(null);
+    setFailed(false);
+    void getEmployeeReport(token, row.employee_id)
+      .then((result) => {
+        if (!current) return;
+        if (result.employee.id === row.employee_id) setReport(result);
+        else setFailed(true);
+      })
+      .catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [token, row, retry]);
+
+  if (failed) return <p role="alert" className="mt-4 text-muted">Couldn’t load this employee’s history. <button
+    type="button" className="workspace-text-link" onClick={() => setRetry((n) => n + 1)}>Try again</button></p>;
+  if (!report) return <p className="mt-4 text-muted" role="status">Loading history…</p>;
+  if (report.current_risk_score !== row.risk_score) return <p className="mt-4 text-muted" role="status">This score has changed. Refresh risk insights to view the latest results.</p>;
+  const history = latestPerDay(report.risk_history);
+  const factors = Object.entries(report.latest_breakdown).filter(([, points]) => points !== 0);
   return (
-    <div className="rounded-xl border border-ink/10 bg-sand/55 px-3 py-2.5">
-      <div className="text-[0.6rem] font-semibold uppercase tracking-[0.12em] text-slate">{label}</div>
-      <div className="mt-1.5 line-clamp-2 text-sm font-semibold leading-5 text-ink">{value}</div>
+    <div className="mt-4 space-y-4 border-t border-line pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-ink">Score history</h3>
+        <span className="break-all text-xs text-muted">{report.employee.email}</span>
+      </div>
+      {factors.length > 0 ? (
+        <ul className="flex flex-wrap gap-2">
+          {factors.map(([key, points]) => <li className="rounded-md border border-line bg-surface px-3 py-1.5" key={key}>
+            {eventLabel(key)} <strong className={points > 0 ? "text-breach" : "text-signal"}>{points > 0 && "+"}{points}</strong>
+          </li>)}
+        </ul>
+      ) : <p className="text-muted">No point changes recorded.</p>}
+      {history.length > 1 && (
+        <div className="min-w-0">
+          <p className="mb-2 text-xs text-muted">Last score recorded on each day · UTC</p>
+          <TrendChart data={history} theme={theme} compact label="Risk score" />
+        </div>
+      )}
+      {report.training_assignments.length > 0 && (
+        <div>
+          <h3 className="text-sm font-semibold">Assigned training</h3>
+          {report.training_assignments.map((assignment) => (
+            <details key={assignment.id} className="mt-2">
+              <summary className="cursor-pointer">{assignment.module_title} <StatusBadge value={assignment.status} /></summary>
+              <p className="mt-2 max-w-prose text-muted">{assignment.module_body}</p>
+              {assignment.retest_scheduled_for && <p className="mt-2 text-xs">Review scheduled for {when(assignment.retest_scheduled_for)}</p>}
+            </details>
+          ))}
+        </div>
+      )}
+      {report.events.length > 0 && <details>
+        <summary className="cursor-pointer font-medium text-ink">Recent activity and delivery updates</summary>
+        <ol className="mt-2 max-h-60 divide-y divide-[var(--line)] overflow-auto text-muted">
+          {report.events.map((event) => (
+            <li key={event.id} className="flex flex-wrap items-baseline justify-between gap-2 py-2">
+              <span>{event.is_preview && <span className="badge badge-neutral mr-2">Preview</span>}
+                {eventLabel(event.event_type)}{event.channel && ` · ${insightChannels[event.channel]?.name ?? event.channel}`}</span>
+              <time dateTime={event.occurred_at} className="text-xs">{when(event.occurred_at)}</time>
+            </li>
+          ))}
+        </ol>
+      </details>}
     </div>
   );
 }
 
-function OverviewCard({
-  label,
-  value,
-  tone,
-  detail,
-}: {
-  label: string;
-  value: string | number;
-  tone: "ink" | "ember" | "tide" | "moss";
-  detail: string;
+export function DepartmentRows({ rows, expanded, toggle, showReportRate = rows.some(hasReportRate) }: {
+  rows: DepartmentBehaviorReport[];
+  expanded: string;
+  toggle: (id: string) => void;
+  showReportRate?: boolean;
 }) {
-  const toneMap = {
-    ink: "text-ink",
-    ember: "text-ember",
-    tide: "text-tide",
-    moss: "text-moss",
-  };
-
+  const lastInteraction = showReportRate ? "hidden xl:table-cell" : "hidden md:table-cell";
   return (
-    <div className="app-surface rounded-xl p-4" title={detail}>
-      <div className="text-[0.62rem] font-semibold uppercase tracking-[0.13em] text-slate">{label}</div>
-      <div className={`mt-2.5 display-font text-2xl font-semibold tracking-[-0.03em] ${toneMap[tone]}`}>{value}</div>
+    <div className="table-scroll">
+      <table className="data-table" aria-label="Department risk scores">
+        <thead><tr>
+          <th scope="col">Department</th><th scope="col">Average risk</th>
+          <th scope="col" className="hidden md:table-cell">Click or scan rate</th>
+          {showReportRate && <th scope="col" className="hidden md:table-cell">Report rate</th>}
+          <th scope="col" className={lastInteraction}>Last interaction</th>
+          <th className="!w-9 !px-2" scope="col"><span className="sr-only">Details</span></th>
+        </tr></thead>
+        <tbody>{rows.map((row) => {
+          const open = expanded === row.department_id;
+          return <Fragment key={row.department_id}>
+            <tr className={open ? "bg-brand-500/5" : ""}>
+              <td className="!pr-1">
+                <button type="button" className="text-left [overflow-wrap:anywhere]" aria-expanded={open} onClick={() => toggle(row.department_id)}>
+                  <span className="block font-semibold text-ink">{row.department}</span>
+                  <span className="mt-0.5 block text-xs text-muted">{row.employee_count} {row.employee_count === 1 ? "employee" : "employees"}</span>
+                </button>
+              </td>
+              <td>{row.employee_count ? <Score value={row.avg_risk_score} /> : "—"}</td>
+              <td className="numeric hidden md:table-cell"><Rate value={row.click_rate} denominator={row.link_recipients} /></td>
+              {showReportRate && <td className="numeric hidden md:table-cell"><Rate value={row.report_rate} denominator={row.reportable_recipients ?? 0} /></td>}
+              <td className={`text-muted ${lastInteraction}`}>{when(row.last_activity_at)}</td>
+              <td className="!px-2"><Expand name={row.department} open={open} toggle={() => toggle(row.department_id)} /></td>
+            </tr>
+            {open && <tr><td colSpan={showReportRate ? 6 : 5} className="bg-surface-muted"><DepartmentDetail row={row} /></td></tr>}
+          </Fragment>;
+        })}</tbody>
+      </table>
     </div>
   );
 }
 
-function SignalCard({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: string | number;
-  tone: "ink" | "ember" | "tide" | "moss";
-}) {
-  const toneMap = {
-    ink: "text-ink bg-white/80",
-    ember: "text-ember bg-ember/5",
-    tide: "text-tide bg-tide/5",
-    moss: "text-moss bg-moss/10",
-  };
-
+function DepartmentDetail({ row }: { row: DepartmentBehaviorReport }) {
+  const { theme } = useTheme();
+  const reportable = row.reportable_recipients ?? 0;
+  const showCount = reportable > 0 || row.report_events > 0;
   return (
-    <div className={`rounded-xl border border-ink/10 px-4 py-3.5 ${toneMap[tone]}`}>
-      <div className="text-xs uppercase tracking-[0.18em] text-slate">{label}</div>
-      <div className="mt-2 display-font text-2xl font-semibold">{value}</div>
+    <div className="space-y-4">
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(8rem,1fr))]">
+        {[
+          { label: "Click or scan rate", value: <Rate value={row.click_rate} denominator={row.link_recipients} /> },
+          ...(reportable > 0 ? [{ label: "Report rate", value: <Rate value={row.report_rate} denominator={reportable} /> }] : []),
+          { label: "Email open rate", value: <Rate value={row.opened_email_rate} denominator={row.email_recipients} /> },
+          { label: "Risky actions", value: row.risky_interactions },
+          ...(showCount ? [{ label: "Messages reported", value: row.report_events }] : []),
+          { label: "Training completions", value: row.training_completion_count },
+        ].map(({ label, value }) => (
+          <div key={label}><dt className="text-xs text-muted">{label}</dt><dd className="numeric mt-1 text-lg font-semibold">{value}</dd></div>
+        ))}
+      </dl>
+      <p className="text-xs leading-5 text-muted">Eligible recipients · Clicks and scans {row.link_recipients}{reportable > 0 && ` · Reports ${reportable}`} · Email opens {row.email_recipients}</p>
+      {row.top_behavior_signals.length > 0 && <ul className="flex flex-wrap gap-2">
+        {row.top_behavior_signals.map((signal) => <li className="rounded-md border border-line bg-surface px-3 py-1.5" key={signal.label}>
+          {eventLabel(signal.label)} · {signal.value}
+        </li>)}
+      </ul>}
+      <div className="grid gap-5 xl:grid-cols-2">
+        {[{ title: "Average risk", series: row.risk_trend }, { title: "Interactions", series: row.behavior_trend }].map(({ title, series }) => (
+          <section className="min-w-0" key={title}>
+            <h3 className="mb-2 font-semibold text-ink">{title} <span className="ml-1 text-xs font-normal text-muted">Last 7 days · UTC</span></h3>
+            {series.some((point) => point.value !== 0)
+              ? <TrendChart data={series} theme={theme} label={title} compact />
+              : <p className="text-muted">{title === "Average risk" ? "No nonzero scores recorded this week." : "No interactions recorded this week."}</p>}
+          </section>
+        ))}
+      </div>
     </div>
   );
-}
-
-function AiSignal({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-ink/10 bg-sand px-3 py-2.5">
-      <div className="text-xs uppercase tracking-[0.18em] text-slate">{label}</div>
-      <div className="mt-2 text-sm font-semibold text-ink">{value}</div>
-    </div>
-  );
-}
-
-function SummaryRow({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-lg bg-sand px-4 py-3">
-      <div className="text-sm text-slate">{label}</div>
-      <div className="text-sm font-semibold text-ink">{value}</div>
-    </div>
-  );
-}
-
-function EmptyPlotMessage({ message }: { message: string }) {
-  return <div className="rounded-2xl bg-sand px-4 py-6 text-sm leading-7 text-slate">{message}</div>;
-}
-
-function OnboardingStep({ step, title, description }: { step: string; title: string; description: string }) {
-  return (
-    <div className="rounded-[1.5rem] border border-ink/10 bg-white/80 p-5">
-      <div className="text-xs uppercase tracking-[0.18em] text-slate">Step {step}</div>
-      <div className="mt-3 text-xl font-semibold text-ink">{title}</div>
-      <p className="mt-3 text-sm leading-7 text-slate">{description}</p>
-    </div>
-  );
-}
-
-function humanizeKey(value: string) {
-  return value.replaceAll("_", " ").replace(/\b\w/g, (character) => character.toUpperCase());
-}
-
-function formatDateTime(value: string) {
-  return new Date(value).toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function shortDate(value: string) {
-  return new Date(value).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function formatMetadata(metadata: Record<string, unknown>) {
-  const entries = Object.entries(metadata ?? {});
-  if (!entries.length) {
-    return "No additional metadata captured for this event.";
-  }
-  return entries
-    .map(([key, value]) => `${humanizeKey(key)}: ${typeof value === "string" ? value : JSON.stringify(value)}`)
-    .join(" / ");
-}
-
-function trendClassName(trend: string) {
-  if (trend === "improving") {
-    return "bg-moss/15 text-moss";
-  }
-  if (trend === "worsening") {
-    return "bg-ember/10 text-ember";
-  }
-  return "bg-sand text-ink";
-}
-
-function riskTone(score: number) {
-  if (score >= 60) {
-    return "bg-ember/10 text-ember";
-  }
-  if (score >= 30) {
-    return "bg-warning/15 text-amber-700";
-  }
-  return "bg-moss/15 text-moss";
 }

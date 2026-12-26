@@ -169,7 +169,7 @@ class BusinessSmtpProvider(EmailProvider):
             except smtplib.SMTPResponseException:
                 # A negative reply confirms rejection.
                 raise
-            except OSError:
+            except (OSError, smtplib.SMTPServerDisconnected):
                 raise ProviderError(
                     "SMTP submission outcome is unknown", code="smtp_submission_unknown", retryable=False, outcome_unknown=True,
                 ) from None

@@ -9,7 +9,7 @@ actually leaves the platform:
 Channel          Outbound action                        Employee entry point
 ===============  =====================================  ==========================
 email            SMTP send to an allowlisted mailbox    ``/training/<token>``
-sms              REST send to an allowlisted number     ``/training/<token>``
+sms              REST send to an allowlisted number     ``/s/<token>``
 qr               SMTP email with an HTML-rendered QR    ``/qr/<token>``
 vishing          none — the call runs in the browser    ``/call/<token>``
 deepfake         none — the media runs in the browser   ``/impersonation/<token>``
@@ -29,6 +29,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from html import escape
 from io import BytesIO
+from urllib.parse import urlparse
 
 import qrcode
 from fastapi import HTTPException, status
@@ -45,15 +46,15 @@ from app.services.events import create_event
 from app.services.policy_engine import get_or_create_policy
 from app.services.sms_integration import send_sms, validate_sms_delivery_setup
 
-TOKEN_TTL_DAYS = 30
+TOKEN_TTL_DAYS = 15
 
 #: Channels that never send anything outbound — the simulation runs in the browser.
 SESSION_ONLY_CHANNELS = {Channel.VISHING, Channel.DEEPFAKE}
 
-#: Which frontend route a token resolves to, per channel.
+#: Which public entry route a token resolves to, per channel.
 ENTRY_ROUTE_BY_CHANNEL = {
     Channel.EMAIL: "training",
-    Channel.SMS: "training",
+    Channel.SMS: "s",
     Channel.QR: "qr",
     Channel.VISHING: "call",
     Channel.DEEPFAKE: "impersonation",
@@ -73,7 +74,7 @@ EXERCISE_LINK_FIELDS = frozenset(
     }
 )
 #: The same link when it is embedded in free text, such as the body of an SMS preview.
-_EXERCISE_LINK_IN_TEXT = re.compile(r"https?://[^\s\"'<>]+/(?:training|qr|call|impersonation|q|l)/[A-Za-z0-9_.\-]+")
+_EXERCISE_LINK_IN_TEXT = re.compile(r"https?://[^\s\"'<>]+/(?:training|qr|call|impersonation|q|l|s)/[A-Za-z0-9_.\-]+")
 HIDDEN_LINK_PLACEHOLDER = "[link hidden]"
 
 
@@ -182,7 +183,17 @@ def _qr_html_table(value: str, *, module_size: int = 6) -> str:
 
 def entry_url(channel: Channel, token_value: str) -> str:
     route = ENTRY_ROUTE_BY_CHANNEL.get(channel, "training")
-    return f"{settings.frontend_base_url}/{route}/{token_value}"
+    # SMS entry must hit the backend first, where the click is recorded before
+    # redirecting to the frontend. Only a local frontend lacks a root-path proxy;
+    # deployed non-production frontends should still use their public domain.
+    frontend_host = urlparse(settings.frontend_base_url).hostname
+    local_frontend = frontend_host in {"localhost", "127.0.0.1"}
+    base_url = (
+        settings.public_dev_base_url
+        if channel == Channel.SMS and local_frontend and settings.public_dev_base_url
+        else settings.frontend_base_url
+    )
+    return f"{base_url.rstrip('/')}/{route}/{token_value}"
 
 
 def _issue_attempt_and_token(
@@ -231,11 +242,15 @@ def build_attempt_payload(
     sender_name: str = "Workflow Notifications",
     from_email: str = "no-reply@workflow.local",
     organization: Organization | None = None,
+    sandbox_mode: bool = False,
 ) -> dict:
     """Assemble the admin-facing preview and the employee-facing entry point."""
 
     training_url = f"{settings.frontend_base_url}/training/{token.token}"
-    channel_url = entry_url(campaign.channel, token.token)
+    channel_url = (
+        training_url if campaign.channel == Channel.SMS and sandbox_mode
+        else entry_url(campaign.channel, token.token)
+    )
     payload = {
         "channel": campaign.channel.value,
         "subject": latest_version.subject,
@@ -419,6 +434,7 @@ def launch_campaign_sandbox(db: Session, *, campaign_id, actor) -> list[Delivery
             latest_version=latest_version,
             token=token,
             organization=organization,
+            sandbox_mode=True,
         )
         attempt.delivered_at = datetime.now(timezone.utc)
         attempts.append(attempt)
@@ -434,7 +450,9 @@ def launch_campaign_sandbox(db: Session, *, campaign_id, actor) -> list[Delivery
             metadata={"sandbox_mode": True, "delivery_mode": f"{campaign.channel.value}_preview"},
         )
 
-    campaign.status = CampaignStatus.ACTIVE
+    # Previewing a live draft must not consume its separate launch step.
+    if campaign.sandbox_mode:
+        campaign.status = CampaignStatus.ACTIVE
     audit_log(
         db,
         organization_id=actor.organization_id,
@@ -508,6 +526,7 @@ def deliver_campaign(db: Session, *, campaign_id, actor) -> list[DeliveryAttempt
             sender_name=organization.smtp_sender_name or "BreachSim Delivery",
             from_email=organization.smtp_from_email or organization.smtp_username,
             organization=organization,
+            sandbox_mode=attempt.sandbox_mode,
         )
 
         try:
@@ -642,10 +661,12 @@ def _deliver_qr_email_attempt(db: Session, *, organization, employee, token, lat
 def _qr_email_html(*, organization, employee, latest_version, scan_url: str) -> str:
     """Build an email-client-safe notice with a QR encoded in the HTML itself."""
 
-    heading = escape(latest_version.subject)
-    body = escape(latest_version.body_copy).replace("\n", "<br>")
+    subject = personalize_locally(latest_version.subject, employee=employee, organization=organization)
+    body_text = personalize_locally(latest_version.body_copy, employee=employee, organization=organization)
+    heading = escape(subject)
+    body = escape(body_text).replace("\n", "<br>")
     first_name = escape(employee.full_name.split()[0])
-    greeting_html = "" if greets_recipient(latest_version.body_copy) else f'<p style="margin:0 0 22px;">Dear {first_name},</p>'
+    greeting_html = "" if greets_recipient(body_text) else f'<p style="margin:0 0 22px;">Dear {first_name},</p>'
     company_name = escape(organization.name)
     safe_scan_url = escape(scan_url, quote=True)
     qr_table = _qr_html_table(scan_url)
@@ -709,7 +730,7 @@ def _deliver_sms_attempt(db: Session, *, organization, employee, attempt, token,
         org=organization,
         recipient=employee.phone,
         body_text=personalize_locally(latest_version.body_copy, employee=employee, organization=organization),
-        cta_url=f"{settings.frontend_base_url}/training/{token.token}",
+        cta_url=entry_url(Channel.SMS, token.token),
     )
     if provider_message_id:
         attempt.provider_message_id = provider_message_id

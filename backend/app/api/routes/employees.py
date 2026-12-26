@@ -5,13 +5,22 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import require_operator, require_roles
 from app.core.crypto import blind_index
 from app.db.session import get_db
-from app.models.entities import ConsentRecord, Department, Employee, EventLog, RiskScore, TrainingAssignment
+from app.models.entities import (
+    ConsentRecord,
+    DeliveryAttempt,
+    Department,
+    Employee,
+    EventLog,
+    RiskScore,
+    TrainingAssignment,
+)
 from app.models.enums import EventType, UserRole
 from app.schemas.employees import (
     ConsentUpdate,
@@ -25,6 +34,7 @@ from app.schemas.employees import (
 )
 from app.services.audit import access_log, audit_log
 from app.services.deletion import delete_employee
+from app.services.metrics import preview_filter
 from app.services.profiling import build_context_profile
 from app.services.scoring import risk_trend
 
@@ -209,6 +219,13 @@ def get_employee_report(
 
     latest_risk = risk_scores[-1] if risk_scores else None
     trend = risk_trend(db, employee)
+    preview_ids = set(db.scalars(
+        select(DeliveryAttempt.id).where(
+            DeliveryAttempt.employee_id == employee.id,
+            DeliveryAttempt.id.in_([event.delivery_attempt_id for event in all_events[:20] if event.delivery_attempt_id]),
+            preview_filter(),
+        )
+    ))
 
     behavior_summary = {
         "opened_emails": sum(1 for event in all_events if event.event_type == EventType.OPENED_EMAIL),
@@ -238,6 +255,7 @@ def get_employee_report(
         "events": [
             {
                 "id": str(event.id),
+                "is_preview": event.delivery_attempt_id in preview_ids,
                 "event_type": event.event_type.value,
                 "channel": event.channel.value if event.channel else None,
                 "occurred_at": event.occurred_at.isoformat(),

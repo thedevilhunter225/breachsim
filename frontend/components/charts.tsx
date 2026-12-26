@@ -30,20 +30,22 @@ function chartColors(theme: ChartTheme) {
 
 /** Risk bands escalate from safe to critical, so the bars should too. */
 const RISK_BAND_COLORS: Record<string, string> = {
-  "0-25": "#408f81",
-  "26-50": "#6994d1",
-  "51-75": "#d4a85a",
-  "76-100": "#cf6e73",
+  "0-24": "#408f81",
+  "25-49": "#6994d1",
+  "50-74": "#d4a85a",
+  "75-100": "#cf6e73",
 };
 
 export function TrendChart({
   data,
   theme = "light",
   compact = false,
+  label = "Interactions",
 }: {
   data: Array<{ date: string; value: number }>;
   theme?: ChartTheme;
   compact?: boolean;
+  label?: string;
 }) {
   const id = useId().replace(/:/g, "");
   const gradientId = `${id}-risk`;
@@ -60,9 +62,10 @@ export function TrendChart({
             </linearGradient>
           </defs>
           <CartesianGrid vertical={false} strokeDasharray="3 5" stroke={colors.grid} />
-          <XAxis dataKey="date" tickFormatter={(value) => value.slice(5, 10)} stroke={colors.axis} tickLine={false} axisLine={false} fontSize={11} />
-          <YAxis stroke={colors.axis} tickLine={false} axisLine={false} fontSize={11} width={32} allowDecimals={false} />
+          <XAxis dataKey="date" tickFormatter={(value) => formatDay(value)} minTickGap={12} padding={{ left: 16, right: 22 }} stroke={colors.axis} tickLine={false} axisLine={false} fontSize={11} />
+          <YAxis domain={[0, (maximum: number) => Math.max(1, maximum)]} stroke={colors.axis} tickLine={false} axisLine={false} fontSize={11} width={32} allowDecimals={false} />
           <Tooltip
+            labelFormatter={(value) => formatDay(value, true)}
             contentStyle={{
               backgroundColor: colors.tooltipBg,
               borderColor: colors.tooltipBorder,
@@ -73,11 +76,19 @@ export function TrendChart({
             labelStyle={{ color: colors.tooltipText }}
             itemStyle={{ color: colors.tooltipText }}
           />
-          <Area type="monotone" dataKey="value" name="Recorded value" stroke={colors.area} fill={`url(#${gradientId})`} strokeWidth={2} isAnimationActive={false} />
+          <Area type="linear" dataKey="value" name={label} dot={data.length <= 12 ? { r: 3, fill: colors.area } : false} stroke={colors.area} fill={`url(#${gradientId})`} strokeWidth={2} isAnimationActive={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>
   );
+}
+
+function formatDay(value: string | number, full = false) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleDateString(undefined, {
+    timeZone: "UTC", month: "short", day: "numeric", year: full ? "numeric" : undefined,
+  });
 }
 
 export function RiskBandChart({

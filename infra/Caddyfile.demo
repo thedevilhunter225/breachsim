@@ -3,7 +3,7 @@
 #
 # Routing note: the links placed in emails/QRs resolve to FRONTEND pages
 # (/training, /qr, /call, /impersonation), but the server-side redirectors and the QR image
-# live at the domain ROOT on the BACKEND (/q, /l, /qr-assets). Those root paths are NOT under
+# live at the domain ROOT on the BACKEND (/q, /l, /s, /qr-assets). Those root paths are NOT under
 # /api and the Next.js app has no rewrites, so they must be routed to the backend explicitly
 # here or public links break.
 {
@@ -22,8 +22,8 @@
         format json
     }
 
-    # Backend: the API, health probes, the QR/email redirectors and the QR image endpoint.
-    @backend path /api/* /health /health/* /q/* /l/* /qr-assets/*
+    # Backend: the API, health probes, the Email/QR/SMS redirectors and QR image endpoint.
+    @backend path /api/* /health /health/* /q/* /l/* /s/* /qr-assets/*
     handle @backend {
         reverse_proxy backend:8000 {
             transport http {

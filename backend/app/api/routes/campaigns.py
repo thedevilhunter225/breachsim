@@ -21,7 +21,13 @@ from app.models.entities import (
     Scenario,
 )
 from app.models.enums import CampaignRunStatus, CampaignStatus, Channel, EmailProviderKind, UserRole
-from app.schemas.campaigns import CampaignCreate, CampaignRead, CampaignUpdate, DeliveryAttemptRead
+from app.schemas.campaigns import (
+    CampaignContentPreviewRead,
+    CampaignCreate,
+    CampaignRead,
+    CampaignUpdate,
+    DeliveryAttemptRead,
+)
 from app.schemas.enterprise import CampaignRunCreate, CampaignRunRead
 from app.schemas.integrations import CampaignEmailTestPreview, CampaignEmailTestRead, CampaignEmailTestResult
 from app.services.audit import audit_log
@@ -30,6 +36,7 @@ from app.services.campaign_email_test import (
     preview_campaign_email_test,
     send_campaign_email_test,
 )
+from app.services.campaign_preview import preview_campaign_content
 from app.services.campaign_runs import (
     create_campaign_run,
     dispatch_outbox,
@@ -203,6 +210,17 @@ def update_campaign(
     db.commit()
     db.refresh(campaign)
     return serialize_campaign(campaign)
+
+
+@router.get("/campaigns/{campaign_id}/preview", response_model=CampaignContentPreviewRead)
+def get_campaign_content_preview(
+    campaign_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    response: Response,
+    user=Depends(require_roles(UserRole.ADMIN, UserRole.CAMPAIGN_MANAGER)),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return preview_campaign_content(db, campaign_id=campaign_id, actor=user)
 
 
 @router.post("/campaigns/{campaign_id}/request-approval", response_model=CampaignRead)

@@ -8,7 +8,7 @@ from typing import Annotated
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
-from pydantic import BeforeValidator, Field, SecretStr
+from pydantic import BeforeValidator, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -48,7 +48,14 @@ class Settings(BaseSettings):
     front_door_endpoint_hostname: str | None = None
     public_dev_base_url: str = "http://localhost:8000/api/v1/public"
     max_campaign_recipients: int = 50_000
-    campaign_token_ttl_days: int = 30
+    # A configured legacy value above 15 must not extend newly issued campaign links.
+    campaign_token_ttl_days: int = Field(default=15, ge=1)
+
+    @field_validator("campaign_token_ttl_days")
+    @classmethod
+    def cap_campaign_token_ttl(cls, value: int) -> int:
+        return min(value, 15)
+
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://localhost:3000",

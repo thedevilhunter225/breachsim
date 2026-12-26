@@ -59,7 +59,7 @@ class HealthAwareTrustedHostMiddleware(TrustedHostMiddleware):
             return
         await super().__call__(scope, receive, send)
 PUBLIC_TOKEN_PATH = re.compile(
-    r"/(?:q|l|training|simulation|media|qr-assets)/[^/?]+",
+    r"/(?:q|l|s|training|simulation|media|qr-assets)/[^/?]+",
     flags=re.IGNORECASE,
 )
 

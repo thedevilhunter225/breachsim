@@ -36,6 +36,8 @@ import {
   emailProviderNames,
   getCampaignEmailTestAvailability,
   getCampaigns,
+  getCampaignContentPreview,
+  getCurrentOrg,
   getDeliveryAttempts,
   getCampaignRuns,
   getEnterpriseEmailConnections,
@@ -46,6 +48,7 @@ import {
   launchCampaignSandbox,
   requestCampaignApproval,
   type Campaign,
+  type CampaignContentPreview,
   type CampaignRun,
   type DeliveryAttempt,
   type Employee,
@@ -54,11 +57,12 @@ import {
   type OrganizationDomain,
 } from "@/lib/client-api";
 import { canManageContent, isAdministrator } from "@/lib/roles";
+import { personalizePreviewPayload } from "@/lib/recipient-preview";
 
 const CHANNELS: Array<{ value: string; label: string; icon: LucideIcon; deliverLabel: string }> = [
-  { value: "email", label: "Email", icon: Mail, deliverLabel: "Send live email" },
-  { value: "sms", label: "SMS", icon: MessageSquare, deliverLabel: "Send live SMS" },
-  { value: "qr", label: "QR", icon: QrCode, deliverLabel: "Send QR email" },
+  { value: "email", label: "Email", icon: Mail, deliverLabel: "Launch email" },
+  { value: "sms", label: "SMS", icon: MessageSquare, deliverLabel: "Launch SMS" },
+  { value: "qr", label: "QR", icon: QrCode, deliverLabel: "Launch QR email" },
   { value: "vishing", label: "Voice", icon: PhoneCall, deliverLabel: "Activate call session" },
   { value: "deepfake", label: "Deepfake", icon: Video, deliverLabel: "Activate media session" },
 ];
@@ -67,14 +71,34 @@ function channelMeta(channel: string) {
   return CHANNELS.find((entry) => entry.value === channel) ?? CHANNELS[0];
 }
 
-function supportsInboxTest(campaign: Campaign) {
-  return Boolean(campaign.approved_by_user_id) &&
+export function supportsInboxTest(campaign: Campaign) {
+  // Fixed-inbox practice tests are not the preview for live employee campaigns.
+  return campaign.sandbox_mode === true && Boolean(campaign.approved_by_user_id) &&
     (campaign.channel === "email" || campaign.channel === "qr") &&
     ["approved", "scheduled", "active"].includes(campaign.status);
 }
 
 function isOutboundChannel(channel: string) {
   return channel === "email" || channel === "qr" || channel === "sms";
+}
+
+export function canLaunchCampaign(campaign: Campaign) {
+  return campaign.status === "approved" || campaign.status === "scheduled";
+}
+
+export function canPreviewCampaign(campaign: Campaign) {
+  return isOutboundChannel(campaign.channel)
+    ? ["draft", "pending_approval", "approved", "scheduled"].includes(campaign.status)
+    : canLaunchCampaign(campaign);
+}
+
+export function campaignDeliverySettings(channel: string, landingDomainId: string, emailConnectionId: string) {
+  const emailOrQr = channel === "email" || channel === "qr";
+  return {
+    sandbox_mode: !isOutboundChannel(channel),
+    landing_domain_id: emailOrQr ? landingDomainId || null : null,
+    email_connection_id: emailOrQr ? emailConnectionId || null : null,
+  };
 }
 
 function readError(error: unknown): string {
@@ -100,6 +124,8 @@ export function CampaignsConsole() {
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [domains, setDomains] = useState<OrganizationDomain[]>([]);
   const [connections, setConnections] = useState<EnterpriseEmailConnection[]>([]);
+  const [organizationName, setOrganizationName] = useState<string>();
+  const [contentPreviews, setContentPreviews] = useState<Record<string, { preview?: CampaignContentPreview; error?: string }>>({});
   const [runs, setRuns] = useState<CampaignRun[]>([]);
   const [emailTestAvailable, setEmailTestAvailable] = useState(false);
   const [smsReady, setSmsReady] = useState(false);
@@ -114,7 +140,6 @@ export function CampaignsConsole() {
     description: "",
     channel: "email",
     scenario_id: "",
-    sandbox_mode: true,
     learning_objective: "Recognize social engineering patterns.",
     landing_domain_id: "",
     email_connection_id: "",
@@ -122,7 +147,7 @@ export function CampaignsConsole() {
 
   const loadData = useCallback(async () => {
     if (!session) return;
-    const [campaignRows, attemptRows, employeeRows, scenarioRows, domainRows, connectionRows, emailTest, smsIntegration] = await Promise.all([
+    const [campaignRows, attemptRows, employeeRows, scenarioRows, domainRows, connectionRows, emailTest, smsIntegration, organization] = await Promise.all([
       getCampaigns(session.access_token),
       getDeliveryAttempts(session.access_token),
       getEmployees(session.access_token),
@@ -134,10 +159,19 @@ export function CampaignsConsole() {
         ? getCampaignEmailTestAvailability(session.access_token).catch(() => ({ available: false }))
         : { available: false },
       canManage ? getSmsIntegration(session.access_token).catch(() => null) : null,
+      getCurrentOrg(session.access_token).catch(() => null),
     ]);
-    const runRows = (
-      await Promise.all(campaignRows.map((campaign) => getCampaignRuns(session.access_token, campaign.id).catch(() => [])))
-    ).flat();
+    const [campaignRunRows, previewRows] = await Promise.all([
+      Promise.all(campaignRows.map((campaign) => getCampaignRuns(session.access_token, campaign.id).catch(() => []))),
+      Promise.all(campaignRows.filter((campaign) => canManage && isOutboundChannel(campaign.channel) && canPreviewCampaign(campaign)).map(async (campaign) => {
+        try {
+          return [campaign.id, { preview: await getCampaignContentPreview(session.access_token, campaign.id) }] as const;
+        } catch {
+          return [campaign.id, { error: "Couldn't load this recipient preview. Use Preview campaign to retry." }] as const;
+        }
+      })),
+    ]);
+    const runRows = campaignRunRows.flat();
     const approved = scenarioRows.filter((scenario) => scenario.status === "approved");
     setCampaigns(campaignRows);
     setAttempts(attemptRows);
@@ -145,6 +179,8 @@ export function CampaignsConsole() {
     setScenarios(approved);
     setDomains(domainRows);
     setConnections(connectionRows);
+    setOrganizationName(organization?.name);
+    setContentPreviews(Object.fromEntries(previewRows));
     setRuns(runRows);
     setEmailTestAvailable(emailTest.available);
     setSmsReady(Boolean(
@@ -184,10 +220,20 @@ export function CampaignsConsole() {
     [scenarios, form.channel],
   );
 
+  const employeeGroups = useMemo(() => {
+    const grouped = new Map<string, Employee[]>();
+    for (const employee of employees) {
+      const department = employee.department_name?.trim() || "Unassigned";
+      grouped.set(department, [...(grouped.get(department) ?? []), employee]);
+    }
+    return [...grouped.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([department, rows]) => ({ department, employees: rows }));
+  }, [employees]);
+
   function updateChannel(channel: string) {
     const next = scenarios.find((scenario) => scenario.channel === channel)?.id ?? "";
-    const sandboxMode = isOutboundChannel(channel) ? form.sandbox_mode : true;
-    setForm({ ...form, channel, scenario_id: next, sandbox_mode: sandboxMode });
+    setForm({ ...form, channel, scenario_id: next });
   }
 
   async function runAction<T>(
@@ -222,13 +268,11 @@ export function CampaignsConsole() {
           throttling_per_hour: 25,
           target_employee_ids: selectedEmployees,
           scenario_ids: [form.scenario_id],
-          sandbox_mode: form.sandbox_mode,
+          ...campaignDeliverySettings(form.channel, form.landing_domain_id, form.email_connection_id),
           learning_objective: form.learning_objective,
           target_filters: { created_from_ui: true },
-          landing_domain_id: form.landing_domain_id || null,
-          email_connection_id: form.email_connection_id || null,
         }),
-      "Campaign created.",
+      "Campaign draft created. Review it, approve it, then launch when ready.",
     );
     setForm((current) => ({ ...current, name: "", description: "" }));
     setSelectedEmployees([]);
@@ -286,13 +330,13 @@ export function CampaignsConsole() {
   const hasLandingDomain = landingDomains.some((row) => row.id === form.landing_domain_id);
   const liveReady = form.channel === "sms" ? smsReady : hasLandingDomain && Boolean(selectedConnection);
   const firstTestCampaign = emailTestAvailable
-    ? campaigns.find((campaign) => campaign.sandbox_mode && supportsInboxTest(campaign))
+    ? campaigns.find(supportsInboxTest)
     : undefined;
   const canCreate = Boolean(
     form.name.trim() &&
       form.scenario_id &&
       selectedEmployees.length &&
-      (form.sandbox_mode || (isOutboundChannel(form.channel) && liveReady)),
+      (!isOutboundChannel(form.channel) || liveReady),
   );
 
   if (loading || loadError) return <DataState label="Campaigns" error={loadError} onRetry={() => setReload((value) => value + 1)} />;
@@ -341,62 +385,38 @@ export function CampaignsConsole() {
               <div className="section-title">Composer</div>
               <h2 className="display-font mt-0.5 text-lg font-bold text-ink">Create campaign</h2>
             </div>
+          </div>
 
-            <div className="w-full rounded-xl border border-line bg-surface-muted p-4">
-              <label className="flex cursor-pointer items-start gap-3">
-                <input
-                  type="checkbox"
-                  checked={!form.sandbox_mode}
-                  disabled={!isOutboundChannel(form.channel)}
-                  onChange={(event) => setForm({ ...form, sandbox_mode: !event.target.checked })}
-                />
-                <span>
-                  <span className="block text-sm font-semibold text-ink">Send to employees</span>
-                  <span className="mt-1 block text-xs leading-5 text-muted">
-                    Use a verified landing domain and an authorized sender for approved Email and QR campaigns, or a
-                    configured SMS provider (Infobip or Twilio) for SMS.
-                  </span>
-                </span>
-              </label>
-              {form.sandbox_mode && canApprove && emailTestAvailable && (form.channel === "email" || form.channel === "qr") ? (
-                <p className="mt-3 text-xs leading-5 text-muted">
-                  To check delivery, approve a campaign and use its test button. The labeled test goes to the
-                  configured test inbox.
-                </p>
-              ) : null}
-              {!form.sandbox_mode && form.channel === "sms" ? (
-                <p className="mt-4 text-xs leading-5 text-muted">
-                  SMS messages are sent through the configured SMS provider to numbers on the workspace allowlist.
-                  {!smsReady ? " Enable the SMS integration in Settings first." : ""}
-                </p>
-              ) : null}
-              {!form.sandbox_mode && form.channel !== "sms" ? (
-                <div className="mt-4 grid gap-3">
-                  <div>
-                    <label className="field-label" htmlFor="campaign-landing-domain">Landing domain</label>
-                    <select id="campaign-landing-domain" className="field" value={form.landing_domain_id} onChange={(event) => setForm({ ...form, landing_domain_id: event.target.value })}>
-                      <option value="">Select verified landing domain</option>
-                      {landingDomains.map((row) => <option key={row.id} value={row.id}>{row.hostname}{row.is_primary ? " · primary" : ""}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="campaign-email-connection">Authorized sender</label>
-                    <select id="campaign-email-connection" className="field" value={form.email_connection_id} onChange={(event) => setForm({ ...form, email_connection_id: event.target.value })}>
-                      <option value="">Select authorized sender</option>
-                      {healthyConnections.map((row) => <option key={row.id} value={row.id}>{emailProviderNames[row.provider]} · {row.sender_email}</option>)}
-                    </select>
-                  </div>
+          <div className="mt-5 grid gap-4">
+            {form.channel === "email" || form.channel === "qr" ? (
+              <>
+                <div>
+                  <label className="field-label" htmlFor="campaign-landing-domain">Landing domain</label>
+                  <select id="campaign-landing-domain" className="field" value={form.landing_domain_id} onChange={(event) => setForm({ ...form, landing_domain_id: event.target.value })}>
+                    <option value="">Select verified landing domain</option>
+                    {landingDomains.map((row) => <option key={row.id} value={row.id}>{row.hostname}{row.is_primary ? " · primary" : ""}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="campaign-email-connection">Authorized sender</label>
+                  <select id="campaign-email-connection" className="field" value={form.email_connection_id} onChange={(event) => setForm({ ...form, email_connection_id: event.target.value })}>
+                    <option value="">Select authorized sender</option>
+                    {healthyConnections.map((row) => <option key={row.id} value={row.id}>{emailProviderNames[row.provider]} · {row.sender_email}</option>)}
+                  </select>
                   {!liveReady ? (
-                    <p className="text-xs leading-5 text-caution">
+                    <p className="field-hint text-caution">
                       {hasLandingDomain ? "Connect an authorized sender" : "Verify a landing domain and connect an authorized sender"} in Settings → Launch setup.
                     </p>
                   ) : null}
                 </div>
-              ) : form.sandbox_mode ? <p className="mt-3 text-xs leading-5 text-muted">Preview the campaign without sending messages.</p> : null}
-            </div>
-          </div>
+              </>
+            ) : form.channel === "sms" ? (
+              <p className="text-xs leading-5 text-muted">
+                SMS uses the configured provider and workspace recipient allowlist.
+                {!smsReady ? " Enable the SMS integration in Settings first." : ""}
+              </p>
+            ) : null}
 
-          <div className="mt-5 grid gap-4">
             <div>
               <label className="field-label" htmlFor="campaign-name">
                 Campaign name
@@ -477,9 +497,9 @@ export function CampaignsConsole() {
                   Generate and approve a {channelMeta(form.channel).label} scenario in Scenario Studio first.
                 </p>
               ) : null}
-              {!form.sandbox_mode && selectedConnection?.provider === "business_smtp" ? (
+              {(form.channel === "email" || form.channel === "qr") && selectedConnection?.provider === "business_smtp" ? (
                 <p className="field-hint">
-                  Business SMTP sends a standard labeled verification message. The selected scenario identifies the exercise in reports.
+                  Each selected employee receives this scenario with their own name and tracking link.
                 </p>
               ) : null}
             </div>
@@ -489,38 +509,76 @@ export function CampaignsConsole() {
                 <span className="field-label !mb-0">Target employees</span>
                 <span className="text-[0.72rem] font-semibold text-muted">{selectedEmployees.length} selected</span>
               </div>
-              <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-xl border border-line bg-surface-muted p-2">
-                {employees.map((employee) => {
-                  const checked = selectedEmployees.includes(employee.id);
-                  return (
-                    <label
-                      key={employee.id}
-                      className={clsx(
-                        "flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[0.8rem] transition",
-                        checked ? "bg-brand-500/10 text-ink" : "text-muted hover:bg-surface",
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(event) =>
-                          setSelectedEmployees((current) =>
-                            event.target.checked
-                              ? [...current, employee.id]
-                              : current.filter((id) => id !== employee.id),
-                          )
-                        }
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        <span className="font-semibold">{employee.full_name}</span>
-                        <span className="ml-1.5 text-subtle">{form.channel === "sms" ? (employee.phone || "No phone") : employee.email}</span>
-                      </span>
-                      <span className="numeric shrink-0 text-[0.7rem] font-bold text-subtle">
-                        {employee.risk_score}
-                      </span>
-                    </label>
-                  );
-                })}
+              <div className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-xl border border-line bg-surface-muted p-2">
+                {employeeGroups.length === 0 ? (
+                  <p className="px-2.5 py-2 text-[0.78rem] text-subtle">No employees in the directory yet.</p>
+                ) : (
+                  employeeGroups.map((group) => {
+                    const groupIds = group.employees.map((employee) => employee.id);
+                    const selectedInGroup = groupIds.filter((id) => selectedEmployees.includes(id)).length;
+                    const allSelected = selectedInGroup === groupIds.length;
+                    const someSelected = selectedInGroup > 0 && !allSelected;
+                    return (
+                      <div key={group.department} className="overflow-hidden rounded-lg border border-line/70 bg-surface">
+                        <label className="flex cursor-pointer items-center gap-2.5 border-b border-line/70 px-2.5 py-2">
+                          <input
+                            type="checkbox"
+                            checked={allSelected}
+                            ref={(element) => {
+                              if (element) element.indeterminate = someSelected;
+                            }}
+                            onChange={(event) =>
+                              setSelectedEmployees((current) =>
+                                event.target.checked
+                                  ? [...current, ...groupIds.filter((id) => !current.includes(id))]
+                                  : current.filter((id) => !groupIds.includes(id)),
+                              )
+                            }
+                          />
+                          <span className="min-w-0 flex-1 truncate text-[0.7rem] font-bold uppercase tracking-wide text-ink">
+                            {group.department}
+                          </span>
+                          <span className="shrink-0 text-[0.68rem] font-semibold text-subtle">
+                            {selectedInGroup}/{groupIds.length}
+                          </span>
+                        </label>
+                        <div className="space-y-0.5 p-1">
+                          {group.employees.map((employee) => {
+                            const checked = selectedEmployees.includes(employee.id);
+                            return (
+                              <label
+                                key={employee.id}
+                                className={clsx(
+                                  "flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[0.8rem] transition",
+                                  checked ? "bg-brand-500/10 text-ink" : "text-muted hover:bg-surface-muted",
+                                )}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(event) =>
+                                    setSelectedEmployees((current) =>
+                                      event.target.checked
+                                        ? [...current, employee.id]
+                                        : current.filter((id) => id !== employee.id),
+                                    )
+                                  }
+                                />
+                                <span className="min-w-0 flex-1 truncate">
+                                  <span className="font-semibold">{employee.full_name}</span>
+                                  <span className="ml-1.5 text-subtle">{form.channel === "sms" ? (employee.phone || "No phone") : employee.email}</span>
+                                </span>
+                                <span className="numeric shrink-0 text-[0.7rem] font-bold text-subtle">
+                                  {employee.risk_score}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
 
@@ -575,14 +633,18 @@ export function CampaignsConsole() {
             campaigns.map((campaign) => {
               const meta = channelMeta(campaign.channel);
               const ChannelIcon = meta.icon;
-              const attempt = attempts.find((row) => row.campaign_id === campaign.id);
+              const campaignAttempts = attempts.filter((row) => row.campaign_id === campaign.id);
+              const attempt = campaignAttempts[0];
               const latestRun = runs.filter((row) => row.campaign_id === campaign.id).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
-              const launchable = campaign.status === "approved" || campaign.status === "scheduled";
+              const launchable = canLaunchCampaign(campaign);
+              const previewable = canPreviewCampaign(campaign);
+              const contentPreview = contentPreviews[campaign.id];
+              const showContentPreview = canManage && isOutboundChannel(campaign.channel) && previewable;
               const emailOrQr = campaign.channel === "email" || campaign.channel === "qr";
               const deliverable = !campaign.sandbox_mode && (emailOrQr || campaign.channel === "sms") && launchable;
               const smtpConnection = !campaign.sandbox_mode && connections.find((row) => row.id === campaign.email_connection_id && row.provider === "business_smtp");
-              const showInboxTest = canApprove && emailTestAvailable && campaign.sandbox_mode && emailOrQr;
-              const canSendTest = showInboxTest && supportsInboxTest(campaign);
+              const showInboxTest = canApprove && emailTestAvailable && supportsInboxTest(campaign);
+              const canSendTest = showInboxTest;
 
               return (
                 <article key={campaign.id} className="card overflow-hidden">
@@ -614,7 +676,7 @@ export function CampaignsConsole() {
 
                   {smtpConnection ? (
                     <p className="border-b border-line px-5 py-3 text-sm text-muted">
-                      Business SMTP sends the scored verification message from <strong>{smtpConnection.sender_email}</strong>.
+                      This campaign sends the approved scenario from <strong>{smtpConnection.sender_email}</strong>, personalized for each recipient.
                     </p>
                   ) : null}
                   {showInboxTest && session ? (
@@ -629,21 +691,32 @@ export function CampaignsConsole() {
                     />
                   ) : null}
 
-                  {attempt && canSendTest ? (
+                  {showContentPreview ? (
+                    <div className="border-b border-line bg-surface-muted p-5">
+                      {contentPreview?.preview ? (
+                        <CampaignContentPreviewPanel preview={contentPreview.preview} employees={employees} organizationName={organizationName} onCopy={copyValue} />
+                      ) : (
+                        <p className="text-sm text-breach">{contentPreview?.error ?? "Recipient preview is loading."}</p>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {attempt && (!showContentPreview || latestRun) && canSendTest ? (
                     <details className="border-b border-line bg-surface-muted px-5 py-3">
                       <summary className="cursor-pointer text-sm font-semibold text-ink">
                         {attempt.sandbox_mode ? "Sandbox scenario preview" : "Campaign delivery details"}
                       </summary>
                       <div className="mt-3">
-                        <AttemptPreview attempt={attempt} onCopy={copyValue} showLinks={canManage} />
+                        <RecipientAttemptPreviews attempts={campaignAttempts} employees={employees} organizationName={organizationName} onCopy={copyValue} showLinks={canManage} />
                       </div>
                     </details>
-                  ) : attempt ? (
+                  ) : attempt && (!showContentPreview || latestRun) ? (
                     <div className="border-b border-line bg-surface-muted p-5">
+                      {showContentPreview && latestRun ? <h4 className="mb-3 text-sm font-semibold text-ink">Recorded delivery details</h4> : null}
                       {attempt.sandbox_mode && emailOrQr ? (
                         <h4 className="mb-3 text-sm font-semibold text-ink">Sandbox scenario preview</h4>
                       ) : null}
-                      <AttemptPreview attempt={attempt} onCopy={copyValue} showLinks={canManage} />
+                      <RecipientAttemptPreviews attempts={campaignAttempts} employees={employees} organizationName={organizationName} onCopy={copyValue} showLinks={canManage} />
                     </div>
                   ) : null}
 
@@ -696,7 +769,7 @@ export function CampaignsConsole() {
                       </button>
                     ) : null}
 
-                    {canManage && launchable ? (
+                    {canManage && previewable ? (
                       <button
                         type="button"
                         className="btn-secondary btn-sm"
@@ -704,12 +777,20 @@ export function CampaignsConsole() {
                         onClick={() =>
                           void runAction(
                             campaign.id,
-                            () => launchCampaignSandbox(session!.access_token, campaign.id),
-                            "Sandbox assets generated. Nothing was sent.",
+                            async () => {
+                              if (isOutboundChannel(campaign.channel)) {
+                                const preview = await getCampaignContentPreview(session!.access_token, campaign.id);
+                                setContentPreviews((current) => ({ ...current, [campaign.id]: { preview } }));
+                              } else {
+                                await launchCampaignSandbox(session!.access_token, campaign.id);
+                              }
+                            },
+                            "Preview generated. No messages were sent.",
+                            { refresh: !isOutboundChannel(campaign.channel) },
                           )
                         }
                       >
-                        Preview in sandbox
+                        Preview campaign
                       </button>
                     ) : null}
 
@@ -802,6 +883,8 @@ export function CampaignsConsole() {
             {attempts.map((attempt) => {
               const meta = channelMeta(attempt.channel);
               const ChannelIcon = meta.icon;
+              const employee = employees.find((row) => row.id === attempt.employee_id);
+              const preview = personalizePreviewPayload(attempt.preview_payload, canManage ? employee : undefined, organizationName, attempt.channel);
               return (
                 <li key={attempt.id} className="p-5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -816,10 +899,10 @@ export function CampaignsConsole() {
                     </span>
                   </div>
                   <div className="mt-2.5 text-[0.9rem] font-semibold text-ink">
-                    {attempt.preview_payload.subject ?? "Simulation asset"}
+                    {preview.subject ?? "Simulation asset"}
                   </div>
                   <div className="mt-3">
-                    <AttemptPreview attempt={attempt} onCopy={copyValue} compact showLinks={canManage} />
+                    <AttemptPreview attempt={attempt} employee={employee} organizationName={organizationName} onCopy={copyValue} compact showLinks={canManage} />
                   </div>
                   {attempt.preview_payload.sandbox_reason ? (
                     <p className="mt-3 rounded-lg border border-caution/25 bg-caution/8 px-3 py-2 text-[0.8rem] leading-relaxed text-caution">
@@ -843,19 +926,94 @@ export function CampaignsConsole() {
 
 /* ------------------------------------------------- channel-aware previews */
 
+export function CampaignContentPreviewPanel({
+  preview, employees, organizationName, onCopy,
+}: {
+  preview: CampaignContentPreview;
+  employees: Employee[];
+  organizationName?: string;
+  onCopy: (value?: string) => void;
+}) {
+  // Display models only: these are never persisted as deliveries or issued tokens.
+  const displayAttempts: DeliveryAttempt[] = preview.recipients.map((recipient) => ({
+    id: `content-preview-${recipient.employee_id}`,
+    campaign_id: preview.campaign_id,
+    employee_id: recipient.employee_id,
+    channel: preview.channel,
+    status: "preview",
+    sandbox_mode: true,
+    preview_payload: recipient.preview_payload,
+    retry_count: 0,
+  }));
+  return (
+    <div className="space-y-3">
+      <h4 className="text-sm font-semibold text-ink">Recipient preview</h4>
+      {displayAttempts.length ? (
+        <RecipientAttemptPreviews attempts={displayAttempts} employees={employees} organizationName={organizationName} onCopy={onCopy} showLinks />
+      ) : (
+        <p className="text-sm text-muted">No eligible recipients are available for this campaign.</p>
+      )}
+      <p className="text-xs text-muted">Review each recipient before approval. Previewing does not send messages or record activity. Personalized links and QR codes are created at launch.</p>
+    </div>
+  );
+}
+
+export function RecipientAttemptPreviews({
+  attempts, employees, organizationName, onCopy, showLinks,
+}: {
+  attempts: DeliveryAttempt[];
+  employees: Employee[];
+  organizationName?: string;
+  onCopy: (value?: string) => void;
+  showLinks: boolean;
+}) {
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
+  const seenEmployees = new Set<string>();
+  const unique = attempts.filter((attempt) => {
+    if (seenEmployees.has(attempt.employee_id)) return false;
+    seenEmployees.add(attempt.employee_id);
+    return true;
+  });
+  const employeesById = new Map(employees.map((employee) => [employee.id, employee]));
+  const current = unique.find((row) => row.employee_id === selectedEmployeeId) ?? unique[0];
+  if (!current) return null;
+  const employee = showLinks ? employeesById.get(current.employee_id) : undefined;
+  return (
+    <div className="space-y-3">
+      {showLinks && unique.length > 1 ? (
+        <div>
+          <label className="field-label" htmlFor={`preview-recipient-${current.campaign_id}`}>Preview recipient</label>
+          <select id={`preview-recipient-${current.campaign_id}`} className="field" value={current.employee_id} onChange={(event) => setSelectedEmployeeId(event.target.value)}>
+            {unique.map((attempt, index) => {
+              const recipient = employeesById.get(attempt.employee_id);
+              return <option key={attempt.employee_id} value={attempt.employee_id}>{recipient ? `${recipient.full_name} · ${recipient.email}` : `Recipient ${index + 1}`}</option>;
+            })}
+          </select>
+        </div>
+      ) : null}
+      <AttemptPreview attempt={current} employee={employee} organizationName={organizationName} onCopy={onCopy} showLinks={showLinks} />
+    </div>
+  );
+}
+
 export function AttemptPreview({
   attempt,
+  employee,
+  organizationName,
   onCopy,
   compact = false,
   showLinks = true,
 }: {
   attempt: DeliveryAttempt;
+  employee?: Employee;
+  organizationName?: string;
   onCopy: (value?: string) => void;
   compact?: boolean;
   /** Exercise links act on the employee's behalf, so read-only roles do not see them. */
   showLinks?: boolean;
 }) {
-  const payload = attempt.preview_payload ?? {};
+  const recipient = showLinks && employee?.id === attempt.employee_id ? employee : undefined;
+  const payload = personalizePreviewPayload(attempt.preview_payload ?? {}, recipient, organizationName, attempt.channel);
   const expired = Boolean(attempt.link_expires_at && new Date(attempt.link_expires_at).getTime() <= Date.now());
 
   if (!attempt.sandbox_mode && payload.provider === "business_smtp") {
@@ -863,6 +1021,7 @@ export function AttemptPreview({
       <div className="space-y-2.5">
         <div className="grid gap-2.5 sm:grid-cols-2">
           <Row label="Business SMTP sender" value={payload.sender_email} />
+          {recipient ? <Row label="Recipient" value={`${recipient.full_name} <${payload.recipient ?? recipient.email}>`} /> : null}
           <Row label="Subject" value={payload.subject} />
           <Row label="Action" value={payload.cta_text} />
           <Row label="Landing domain" value={payload.landing_hostname} />
@@ -917,7 +1076,9 @@ export function AttemptPreview({
           <Row
             label="Length"
             value={
-              payload.character_count
+              payload.message_text !== attempt.preview_payload.message_text
+                ? `${String(payload.message_text ?? "").length} chars · personalized preview`
+                : payload.character_count
                 ? `${payload.character_count} chars · ${payload.encoding ?? "GSM-7"} · ${payload.segment_count} segment(s)`
                 : "—"
             }
@@ -943,6 +1104,7 @@ export function AttemptPreview({
   return (
     <div className="space-y-2.5">
       <div className="grid gap-2.5 sm:grid-cols-2">
+        {recipient ? <Row label="Recipient" value={`${recipient.full_name} <${payload.recipient ?? recipient.email}>`} /> : null}
         {!attempt.sandbox_mode ? (
           <>
             <Row

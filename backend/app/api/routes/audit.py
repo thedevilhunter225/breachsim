@@ -17,9 +17,12 @@ from app.services.reports import (
     build_audit_csv,
     build_campaign_csv,
     build_campaign_html,
+    build_monthly_html,
     export_audit_csv,
     export_campaign_csv,
     export_campaign_html,
+    export_monthly_html,
+    resolve_report_period,
 )
 
 router = APIRouter()
@@ -81,8 +84,14 @@ def get_audit_report(db: Annotated[Session, Depends(get_db)], user=Depends(requi
 
 
 @router.get("/reports/campaign/{campaign_id}")
-def get_campaign_report(campaign_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], user=Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR))):
-    report = export_campaign_html(db, user.organization_id, user.id, campaign_id)
+def get_campaign_report(
+    campaign_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    month: str | None = None,
+    user=Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR)),
+):
+    period = resolve_report_period(db, user.organization_id, month)
+    report = export_campaign_html(db, user.organization_id, user.id, campaign_id, period=period)
     return {"report_id": str(report.id), "path": report.path}
 
 
@@ -97,8 +106,21 @@ def export_report(payload: dict, db: Annotated[Session, Depends(get_db)], user=D
         if not campaign_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="campaign_id is required")
         export_format = str(payload.get("format") or "html").lower()
+        month = payload.get("month")
+        if month is not None and not isinstance(month, str):
+            raise HTTPException(status_code=422, detail="month must be YYYY-MM")
+        if export_format == "csv" and month is not None:
+            raise HTTPException(status_code=422, detail="month is supported for HTML reports only")
         exporter = export_campaign_csv if export_format == "csv" else export_campaign_html
-        report = exporter(db, user.organization_id, user.id, campaign_id)
+        period = resolve_report_period(db, user.organization_id, month) if export_format != "csv" else None
+        report = exporter(db, user.organization_id, user.id, campaign_id, **({"period": period} if period else {}))
+        return {"report_id": str(report.id), "path": report.path, "format": report.format}
+    if report_type == "monthly":
+        month = payload.get("month")
+        if month is not None and not isinstance(month, str):
+            raise HTTPException(status_code=422, detail="month must be YYYY-MM")
+        period = resolve_report_period(db, user.organization_id, month)
+        report = export_monthly_html(db, user.organization_id, user.id, period)
         return {"report_id": str(report.id), "path": report.path, "format": report.format}
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported report type")
 
@@ -133,10 +155,43 @@ def download_audit_csv(
     db: Annotated[Session, Depends(get_db)],
     user=Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR)),
 ):
+    content = build_audit_csv(db, user.organization_id)
+    export_audit_csv(db, user.organization_id, user.id, content=content)
     return _attachment(
-        build_audit_csv(db, user.organization_id),
+        content,
         media_type="text/csv; charset=utf-8",
         filename="breachsim-audit-log.csv",
+    )
+
+
+@router.get("/reports/monthly/period")
+def get_monthly_period(
+    db: Annotated[Session, Depends(get_db)],
+    user=Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR, UserRole.CAMPAIGN_MANAGER)),
+):
+    """Return the workspace-local current month used by report downloads."""
+    period = resolve_report_period(db, user.organization_id)
+    return {"month": period.month, "timezone": period.timezone}
+
+
+@router.get("/reports/monthly/download")
+def download_monthly_report(
+    db: Annotated[Session, Depends(get_db)],
+    month: str | None = None,
+    user=Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR, UserRole.CAMPAIGN_MANAGER)),
+):
+    period = resolve_report_period(db, user.organization_id, month)
+    organization = db.query(Organization).filter(Organization.id == user.organization_id).one()
+    include_identities = (
+        organization.reporting_identity_mode.value == "named"
+        and UserRole.RISK_IDENTITY_VIEWER.value in get_role_names(user)
+    )
+    content = build_monthly_html(db, user.organization_id, period, include_identities=include_identities)
+    export_monthly_html(db, user.organization_id, user.id, period, content=content)
+    return _attachment(
+        content,
+        media_type="text/html; charset=utf-8",
+        filename=f"breachsim-monthly-{period.month}.html",
     )
 
 
@@ -145,32 +200,37 @@ def download_campaign_report(
     campaign_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
     format: str = "html",
+    month: str | None = None,
     user=Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR, UserRole.CAMPAIGN_MANAGER)),
 ):
-    """Stream the campaign evidence pack straight to the browser."""
+    """HTML covers the selected workspace-local month; CSV remains whole-campaign."""
     organization = db.query(Organization).filter(Organization.id == user.organization_id).one()
     include_identities = (
         organization.reporting_identity_mode.value == "named"
         and UserRole.RISK_IDENTITY_VIEWER.value in get_role_names(user)
     )
     if format.lower() == "csv":
+        if month is not None:
+            raise HTTPException(status_code=422, detail="month is supported for HTML reports only")
+        content = build_campaign_csv(
+            db, user.organization_id, campaign_id,
+            include_identities=include_identities,
+        )
+        export_campaign_csv(db, user.organization_id, user.id, campaign_id, content=content)
         return _attachment(
-            build_campaign_csv(
-                db,
-                user.organization_id,
-                campaign_id,
-                include_identities=include_identities,
-            ),
+            content,
             media_type="text/csv; charset=utf-8",
             filename=f"breachsim-campaign-{campaign_id}.csv",
         )
+    period = resolve_report_period(db, user.organization_id, month)
+    content = build_campaign_html(
+        db, user.organization_id, campaign_id,
+        period=period,
+        include_identities=include_identities,
+    )
+    export_campaign_html(db, user.organization_id, user.id, campaign_id, period=period, content=content)
     return _attachment(
-        build_campaign_html(
-            db,
-            user.organization_id,
-            campaign_id,
-            include_identities=include_identities,
-        ),
+        content,
         media_type="text/html; charset=utf-8",
-        filename=f"breachsim-campaign-{campaign_id}.html",
+        filename=f"breachsim-campaign-{campaign_id}-{period.month}.html",
     )

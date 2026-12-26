@@ -12,6 +12,16 @@ class KPIBlock(BaseModel):
     delta: float | None = None
 
 
+class DeliveryOverview(BaseModel):
+    submitted_attempts: int
+    provider_accepted: int
+    delivery_confirmed: int
+    bounced: int
+    failed: int
+    unknown: int
+    submission_success_rate: float
+
+
 class TrendPoint(BaseModel):
     date: datetime
     value: float
@@ -35,6 +45,9 @@ class DepartmentBehaviorReport(BaseModel):
     department: str
     employee_count: int
     avg_risk_score: float
+    link_recipients: int
+    reportable_recipients: int
+    email_recipients: int
     click_rate: float
     report_rate: float
     opened_email_rate: float
@@ -78,14 +91,30 @@ class AdaptiveRecommendation(BaseModel):
     evidence: list[str]
 
 
+class EmployeeRiskSummary(BaseModel):
+    employee_id: str
+    employee_name: str
+    department: str | None
+    risk_score: int
+    risky_actions: int
+    link_clicks: int
+    qr_scans: int
+    reports: int
+    training_completed: int
+    last_interaction_at: datetime | None
+
+
 class RiskIntelligenceResponse(BaseModel):
     overview: RiskIntelligenceOverview
+    can_view_identities: bool
+    employee_summaries: list[EmployeeRiskSummary]
     department_reports: list[DepartmentBehaviorReport]
     adaptive_recommendations: list[AdaptiveRecommendation]
 
 
 class DashboardResponse(BaseModel):
     kpis: list[KPIBlock]
+    delivery_overview: DeliveryOverview
     risk_distribution: list[dict[str, Any]]
     channel_performance: list[dict[str, Any]]
     vulnerable_departments: list[DepartmentInsight]

@@ -13,7 +13,7 @@
         format json
     }
 
-    @backend path /api/* /health /health/*
+    @backend path /api/* /health /health/* /q/* /l/* /s/* /qr-assets/*
     handle @backend {
         reverse_proxy backend:8000 {
             transport http {

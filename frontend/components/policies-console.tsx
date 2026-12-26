@@ -4,8 +4,6 @@ import clsx from "clsx";
 import {
   AlertTriangle,
   Ban,
-  Clock,
-  Gauge,
   Loader2,
   Mail,
   MessageSquare,
@@ -168,11 +166,10 @@ export function PoliciesConsole() {
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
             <div className="section-title">Simulation governance</div>
-            <h1 className="display-font mt-1.5 text-2xl font-bold text-ink">Controls and launch rules</h1>
+            <h1 className="display-font mt-1.5 text-2xl font-bold text-ink">Simulation preferences</h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
               These lists describe how this organization wants its simulations written. They are advisory: they
-              guide operators and the generator, but a scenario is not refused for breaking them. The launch
-              controls further down are still applied at send time.
+              guide operators and the generator, but a scenario is not refused for breaking them.
             </p>
           </div>
           {isAdmin ? (
@@ -326,7 +323,7 @@ export function PoliciesConsole() {
         ) : null}
       </section>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div>
         {/* Never-use list */}
         <section className="card p-5 md:p-6">
           <div className="flex items-center gap-2">
@@ -386,109 +383,6 @@ export function PoliciesConsole() {
           </div>
         </section>
 
-        {/* Launch controls */}
-        <section className="card p-5 md:p-6">
-          <div className="flex items-center gap-2">
-            <Gauge size={17} className="text-brand-500" />
-            <h2 className="display-font text-lg font-bold text-ink">Launch controls</h2>
-          </div>
-          <p className="mt-1.5 text-[0.84rem] leading-relaxed text-muted">
-            Frequency, timing and campaign approval.
-          </p>
-
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="field-label" htmlFor="hours-start">
-                <Clock size={11} className="mr-1 inline" />
-                Earliest send hour
-              </label>
-              <input
-                id="hours-start"
-                type="number"
-                min={0}
-                max={23}
-                className="field"
-                disabled={!isAdmin}
-                value={policy.working_hours_start}
-                onChange={(event) => setPolicy({ ...policy, working_hours_start: Number(event.target.value) })}
-              />
-            </div>
-            <div>
-              <label className="field-label" htmlFor="hours-end">
-                <Clock size={11} className="mr-1 inline" />
-                Latest send hour
-              </label>
-              <input
-                id="hours-end"
-                type="number"
-                min={0}
-                max={23}
-                className="field"
-                disabled={!isAdmin}
-                value={policy.working_hours_end}
-                onChange={(event) => setPolicy({ ...policy, working_hours_end: Number(event.target.value) })}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="field-label" htmlFor="max-frequency">
-                Maximum simulations per employee (rolling 30 days)
-              </label>
-              <input
-                id="max-frequency"
-                type="number"
-                min={1}
-                className="field"
-                disabled={!isAdmin}
-                value={policy.maximum_frequency_per_employee}
-                onChange={(event) =>
-                  setPolicy({ ...policy, maximum_frequency_per_employee: Number(event.target.value) })
-                }
-              />
-              <p className="field-hint">Enforced at launch for live campaigns; sandbox previews do not count.</p>
-            </div>
-          </div>
-
-          <div className="mt-4 space-y-2.5">
-            <div className="flex items-start gap-2.5 rounded-xl border border-line bg-surface-muted p-3.5">
-              <ShieldCheck size={16} className="mt-0.5 shrink-0 text-brand-500" />
-              <span>
-                <span className="text-[0.85rem] font-semibold text-ink">Campaign approval</span>
-                <span className="mt-0.5 block text-[0.78rem] leading-relaxed text-muted">
-                  One administrator approves each campaign before launch, so a company with a single
-                  administrator can run campaigns on its own. Editing a scenario or switching a campaign to live
-                  delivery clears the approval.
-                </span>
-              </span>
-            </div>
-
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-surface-muted p-3.5">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                disabled={!isAdmin}
-                checked={policy.opt_out_respected}
-                onChange={(event) => setPolicy({ ...policy, opt_out_respected: event.target.checked })}
-              />
-              <span>
-                <span className="text-[0.85rem] font-semibold text-ink">Respect employee opt-out</span>
-                <span className="mt-0.5 block text-[0.78rem] leading-relaxed text-muted">
-                  Employees who opt out through the portal are excluded from targeting.
-                </span>
-              </span>
-            </label>
-          </div>
-
-          {isAdmin ? (
-            <button type="button" className="btn-primary mt-5 w-full" disabled={busy} onClick={() => void save()}>
-              {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-              Save controls
-            </button>
-          ) : (
-            <p className="mt-5 rounded-lg border border-line bg-surface-muted px-3 py-2.5 text-[0.8rem] text-muted">
-              Controls are read-only for your role. An administrator can change them.
-            </p>
-          )}
-        </section>
       </div>
     </div>
   );

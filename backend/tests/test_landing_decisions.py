@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.entities import DeliveryAttempt, Employee, EventLog, LandingToken, TrainingAssignment
+from app.models.enums import DeliveryStatus
 
 
 def _sandbox_landing_token(client, admin_headers, manager_headers, name: str) -> str:
@@ -99,7 +100,11 @@ def test_assessment_links_score_live_entries_only_and_do_not_assign_lessons(
     with SessionLocal() as db:
         assert db.get(Employee, employee_id).risk_score == baseline
         assert {event.id for event in _events_for(token)} == initial_ids
-        db.get(DeliveryAttempt, attempt_id).sandbox_mode = False  # Model a previously issued live SMTP link.
+        # A live SMTP submission has both the live flag and provider acceptance.
+        attempt = db.get(DeliveryAttempt, attempt_id)
+        assert attempt.status == DeliveryStatus.SANDBOXED
+        attempt.sandbox_mode = False
+        attempt.status = DeliveryStatus.ACCEPTED
         db.commit()
 
     assert client.get(path).json()["assessment_entry_path"] == f"/l/{token}"

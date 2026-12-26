@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import hmac
 import json
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
 import qrcode
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import or_
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.config import is_production_environment, settings
 from app.db.session import get_db
 from app.models.entities import Campaign, DeliveryAttempt, Employee, EventLog, LandingToken, Organization, QrAssetToken
-from app.models.enums import ConsentStatus, EmailProviderKind, EmployeeStatus, EventType
+from app.models.enums import Channel, ConsentStatus, DeliveryStatus, EmailProviderKind, EmployeeStatus, EventType
 from app.schemas.integrations import InboxTestConfirmation
 from app.services.campaign_email_test import confirm_inbox_test
 from app.services.domains import public_origin
@@ -26,8 +27,11 @@ from app.services.public_tokens import parse_public_token, token_secret_matches
 from app.services.scoring import recalculate_employee_risk
 from app.services.simulation import complete_simulation, load_simulation, record_response
 from app.services.training import assign_micro_training
+from app.services.training_email import TRAINING_EMAIL_EVENT_TYPE, queue_training_email
 
 router = APIRouter()
+MAX_CAMPAIGN_LINK_AGE = timedelta(days=15)
+logger = logging.getLogger(__name__)
 
 #: Events a public landing page may report about itself. Delivery, opens and training
 #: completion come only from trusted server-side sources.
@@ -96,6 +100,25 @@ class TrackEventRequest(TrainingEventRequest):
     token: str = Field(min_length=20, max_length=255)
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _campaign_link_expired(*, created_at: datetime | None, expires_at: datetime | None) -> bool:
+    # The persisted expiry of older links may be 30 days. Always enforce the
+    # current maximum from issuance, even before those rows are migrated.
+    issued_at = _as_utc(created_at)
+    if issued_at is None:
+        return True
+    deadline = issued_at + MAX_CAMPAIGN_LINK_AGE
+    configured_expiry = _as_utc(expires_at)
+    if configured_expiry is not None:
+        deadline = min(deadline, configured_expiry)
+    return deadline <= datetime.now(timezone.utc)
+
+
 def _load_valid_landing_token(db: Session, token: str, *, for_update: bool = False) -> LandingToken:
     query = db.query(LandingToken)
     if for_update:
@@ -114,12 +137,8 @@ def _load_valid_landing_token(db: Session, token: str, *, for_update: bool = Fal
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid token")
     if landing_token.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="This training link has been revoked")
-    expires_at = landing_token.expires_at
-    if expires_at is not None:
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=status.HTTP_410_GONE, detail="This training link has expired")
+    if _campaign_link_expired(created_at=landing_token.created_at, expires_at=landing_token.expires_at):
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="This training link has expired")
     return landing_token
 
 
@@ -181,28 +200,76 @@ def _assessment_attempt(db: Session, token: LandingToken) -> DeliveryAttempt | N
     )
 
 
-def _record_entry_event(db: Session, landing_token: LandingToken, event_type: EventType) -> None:
+def _live_legacy_entry_attempt(db: Session, token: LandingToken, channel: Channel) -> DeliveryAttempt | None:
+    if token.token_public_id is not None or token.landing_type != channel.value:
+        return None
+    return (
+        db.query(DeliveryAttempt)
+        .join(Campaign, Campaign.id == DeliveryAttempt.campaign_id)
+        .join(Employee, Employee.id == DeliveryAttempt.employee_id)
+        .filter(
+            DeliveryAttempt.id == token.delivery_attempt_id,
+            DeliveryAttempt.campaign_id == token.campaign_id,
+            DeliveryAttempt.employee_id == token.employee_id,
+            DeliveryAttempt.channel == channel,
+            DeliveryAttempt.sandbox_mode.is_(False),
+            DeliveryAttempt.status == DeliveryStatus.DELIVERED,
+            Campaign.channel == channel,
+            Campaign.organization_id == Employee.organization_id,
+        )
+        .first()
+    )
+
+
+def _live_sms_attempt(db: Session, token: LandingToken) -> DeliveryAttempt | None:
+    return _live_legacy_entry_attempt(db, token, Channel.SMS)
+
+
+def _dispatch_queued_training_emails() -> None:
+    from app.services.campaign_runs import dispatch_outbox
+
+    try:
+        dispatch_outbox(limit=10, event_type=TRAINING_EMAIL_EVENT_TYPE)
+    except Exception:
+        logger.warning("Training email dispatch deferred to the outbox worker")
+
+
+def _dispatch_training_in_background(background_tasks: BackgroundTasks | None, queued: bool) -> None:
+    if background_tasks is not None and queued:
+        background_tasks.add_task(_dispatch_queued_training_emails)
+
+
+def _record_entry_event(db: Session, landing_token: LandingToken, event_type: EventType) -> bool:
     assessment = _assessment_attempt(db, landing_token)
     if assessment is not None and assessment.sandbox_mode:
-        return
+        return False
+    sms_link = landing_token.landing_type == Channel.SMS.value
+    legacy_email_link = _live_legacy_entry_attempt(db, landing_token, Channel.EMAIL) is not None
+    if sms_link and _live_sms_attempt(db, landing_token) is None:
+        return False
     existing = db.query(EventLog).filter(
         EventLog.landing_token_id == landing_token.id,
         EventLog.event_type == event_type,
     ).first()
     if existing:
-        return
+        return queue_training_email(db, source_event=existing) is not None
     employee = db.query(Employee).filter(Employee.id == landing_token.employee_id).with_for_update().first()
     if not employee:
-        return
+        return False
     smtp_verification = assessment is not None and assessment.preview_payload.get("provider") == EmailProviderKind.BUSINESS_SMTP.value
-    if smtp_verification:
+    if smtp_verification or sms_link or legacy_email_link:
         organization = db.get(Organization, employee.organization_id)
         if (
             employee.status != EmployeeStatus.ACTIVE or employee.consent_status != ConsentStatus.CONSENTED
             or not organization or organization.suspended_at
         ):
-            return
+            return False
     scenario = resolve_scenario_for_token(db, landing_token)
+    event_metadata = {"source": "server_redirect"}
+    if smtp_verification:
+        event_metadata["exercise_type"] = "delivery_verification"
+    elif sms_link or legacy_email_link:
+        event_metadata["exercise_type"] = "link_assessment"
     event = create_event(
         db,
         organization_id=employee.organization_id,
@@ -211,11 +278,14 @@ def _record_entry_event(db: Session, landing_token: LandingToken, event_type: Ev
         delivery_attempt_id=landing_token.delivery_attempt_id,
         landing_token_id=landing_token.id,
         event_type=event_type,
-        channel=scenario.channel if scenario else None,
-        metadata={"source": "server_redirect", "exercise_type": "delivery_verification"} if smtp_verification else {"source": "server_redirect"},
+        channel=scenario.channel if scenario else (
+            Channel(landing_token.landing_type)
+            if landing_token.landing_type in {Channel.EMAIL.value, Channel.SMS.value, Channel.QR.value} else None
+        ),
+        metadata=event_metadata,
     )
     reason_codes = classify_failure_reasons(event_type, scenario)
-    if assessment is None and event_type in {EventType.CLICKED_LINK, EventType.SCANNED_QR}:
+    if assessment is None and not (sms_link or legacy_email_link) and event_type in {EventType.CLICKED_LINK, EventType.SCANNED_QR}:
         assign_micro_training(
             db,
             employee=employee,
@@ -227,6 +297,7 @@ def _record_entry_event(db: Session, landing_token: LandingToken, event_type: Ev
     if event_type == EventType.SCANNED_QR:
         landing_token.first_scanned_at = landing_token.first_scanned_at or datetime.now(timezone.utc)
     recalculate_employee_risk(db, employee)
+    return queue_training_email(db, source_event=event) is not None
 
 
 @router.get("/qr-assets/{token}.png", include_in_schema=False)
@@ -238,8 +309,7 @@ def get_qr_asset(token: str, request: Request, db: Annotated[Session, Depends(ge
     asset = db.query(QrAssetToken).filter(QrAssetToken.public_id == public_id).first()
     if not asset or not token_secret_matches(secret, asset.secret_hash):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid QR asset")
-    expires_at = asset.expires_at if asset.expires_at.tzinfo else asset.expires_at.replace(tzinfo=timezone.utc)
-    if asset.revoked_at is not None or expires_at <= datetime.now(timezone.utc):
+    if asset.revoked_at is not None or _campaign_link_expired(created_at=asset.created_at, expires_at=asset.expires_at):
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="QR asset has expired")
     _validate_expected_host(request, urlparse(asset.qr_payload_ciphertext).hostname)
 
@@ -265,25 +335,39 @@ def get_qr_asset(token: str, request: Request, db: Annotated[Session, Depends(ge
 
 
 @router.get("/q/{token}", include_in_schema=False)
-def open_qr_link(token: str, request: Request, db: Annotated[Session, Depends(get_db)]):
+def open_qr_link(token: str, request: Request, db: Annotated[Session, Depends(get_db)], background_tasks: BackgroundTasks = None):
     landing_token = _load_valid_landing_token(db, token, for_update=True)
     _validate_landing_host(request, landing_token)
     if landing_token.landing_type != "qr":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid QR link")
-    _record_entry_event(db, landing_token, EventType.SCANNED_QR)
+    queued = _record_entry_event(db, landing_token, EventType.SCANNED_QR)
     db.commit()
+    _dispatch_training_in_background(background_tasks, queued)
     return RedirectResponse(_training_redirect(landing_token, token, entry="qr"), status_code=302)
 
 
 @router.get("/l/{token}", include_in_schema=False)
-def open_email_link(token: str, request: Request, db: Annotated[Session, Depends(get_db)]):
+def open_email_link(token: str, request: Request, db: Annotated[Session, Depends(get_db)], background_tasks: BackgroundTasks = None):
     landing_token = _load_valid_landing_token(db, token, for_update=True)
     _validate_landing_host(request, landing_token)
     if landing_token.landing_type != "email":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid email link")
-    _record_entry_event(db, landing_token, EventType.CLICKED_LINK)
+    queued = _record_entry_event(db, landing_token, EventType.CLICKED_LINK)
     db.commit()
+    _dispatch_training_in_background(background_tasks, queued)
     return RedirectResponse(_training_redirect(landing_token, token, entry="email"), status_code=302)
+
+
+@router.get("/s/{token}", include_in_schema=False)
+def open_sms_link(token: str, request: Request, db: Annotated[Session, Depends(get_db)], background_tasks: BackgroundTasks = None):
+    landing_token = _load_valid_landing_token(db, token, for_update=True)
+    _validate_landing_host(request, landing_token)
+    if _live_sms_attempt(db, landing_token) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid SMS link")
+    queued = _record_entry_event(db, landing_token, EventType.CLICKED_LINK)
+    db.commit()
+    _dispatch_training_in_background(background_tasks, queued)
+    return RedirectResponse(_training_redirect(landing_token, token, entry="sms"), status_code=302)
 
 
 @router.get("/training/{token}")
@@ -314,6 +398,11 @@ def get_training_page(token: str, request: Request, db: Annotated[Session, Depen
     return {
         "token": token,
         "landing_type": landing_token.landing_type,
+        "entry_redirect_path": (
+            f"/s/{token}" if _live_sms_attempt(db, landing_token) is not None
+            else f"/l/{token}" if _live_legacy_entry_attempt(db, landing_token, Channel.EMAIL) is not None
+            else None
+        ),
         "campaign_id": str(landing_token.campaign_id),
         "training_banner": "Training simulation. No real credentials are stored.",
         "campaign_name": campaign.name if campaign else None,
@@ -350,6 +439,7 @@ def track_training_event(
     payload: TrainingEventRequest,
     request: Request,
     db: Annotated[Session, Depends(get_db)],
+    background_tasks: BackgroundTasks = None,
 ):
     landing_token = _load_valid_landing_token(db, token, for_update=True)
     _validate_landing_host(request, landing_token)
@@ -372,8 +462,16 @@ def track_training_event(
         if existing:
             # Reloading the page must not inflate visit, click or scan counts. For two-part
             # tokens the /l and /q redirects already recorded the click or scan.
+            queued = queue_training_email(db, source_event=existing) is not None
+            db.commit()
+            _dispatch_training_in_background(background_tasks, queued)
             return {"event_id": str(existing.id), "assignment_id": None, "reason_codes": [], "duplicate": True}
-        if landing_token.token_public_id and event_type in {EventType.CLICKED_LINK, EventType.SCANNED_QR}:
+        server_entry = (
+            landing_token.token_public_id
+            or _live_sms_attempt(db, landing_token) is not None
+            or _live_legacy_entry_attempt(db, landing_token, Channel.EMAIL) is not None
+        )
+        if server_entry and event_type in {EventType.CLICKED_LINK, EventType.SCANNED_QR}:
             # Without the server-side record the browser's claim cannot be trusted.
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -415,7 +513,9 @@ def track_training_event(
         )
         assignment_id = assignment.id
     recalculate_employee_risk(db, employee)
+    queued = queue_training_email(db, source_event=event) is not None
     db.commit()
+    _dispatch_training_in_background(background_tasks, queued)
     return {
         "event_id": str(event.id),
         "assignment_id": str(assignment_id) if assignment_id else None,
@@ -425,8 +525,8 @@ def track_training_event(
 
 
 @router.post("/events/track")
-def track_event(payload: TrackEventRequest, request: Request, db: Annotated[Session, Depends(get_db)]):
-    return track_training_event(payload.token, payload, request, db)
+def track_event(payload: TrackEventRequest, request: Request, db: Annotated[Session, Depends(get_db)], background_tasks: BackgroundTasks = None):
+    return track_training_event(payload.token, payload, request, db, background_tasks)
 
 
 @router.get("/simulation/{token}")

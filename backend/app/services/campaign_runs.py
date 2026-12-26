@@ -4,11 +4,10 @@ import json
 import math
 import uuid
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 from redis import Redis
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -66,19 +65,6 @@ TERMINAL_ATTEMPT_STATUSES = {
     DeliveryStatus.DELIVERED,
 }
 
-# A policy frequency limit needs a bounded period; an unbounded lifetime cap
-# would permanently exclude employees after a small number of campaigns. Keep
-# the period in the immutable run snapshot so reporting can explain the launch
-# decision even if this platform default changes later.
-FREQUENCY_WINDOW_DAYS = 30
-FREQUENCY_COUNTED_STATUSES = {
-    DeliveryStatus.QUEUED,
-    DeliveryStatus.PROCESSING,
-    DeliveryStatus.ACCEPTED,
-    DeliveryStatus.DELIVERED,
-    DeliveryStatus.UNKNOWN,
-}
-
 
 def _utc(value: datetime | None) -> datetime | None:
     if value is None:
@@ -104,10 +90,6 @@ def _policy_snapshot(policy: Policy) -> dict:
     return {
         "policy_id": str(policy.id),
         "allowed_delivery_channels": policy.allowed_delivery_channels,
-        "maximum_frequency_per_employee": policy.maximum_frequency_per_employee,
-        "frequency_window_days": FREQUENCY_WINDOW_DAYS,
-        "working_hours_start": policy.working_hours_start,
-        "working_hours_end": policy.working_hours_end,
         "opt_out_respected": policy.opt_out_respected,
         "approved_training_domains": policy.approved_training_domains,
     }
@@ -314,23 +296,6 @@ def create_campaign_run(
             Employee.id.in_(employee_ids),
         )
     }
-    frequency_counts: dict[str, int] = {}
-    if not campaign.sandbox_mode and policy.maximum_frequency_per_employee > 0:
-        frequency_cutoff = now - timedelta(days=FREQUENCY_WINDOW_DAYS)
-        frequency_counts = {
-            str(employee_id): count
-            for employee_id, count in (
-                db.query(DeliveryAttempt.employee_id, func.count(DeliveryAttempt.id))
-                .filter(
-                    DeliveryAttempt.employee_id.in_(employee_ids),
-                    DeliveryAttempt.sandbox_mode.is_(False),
-                    DeliveryAttempt.created_at >= frequency_cutoff,
-                    DeliveryAttempt.status.in_(FREQUENCY_COUNTED_STATUSES),
-                )
-                .group_by(DeliveryAttempt.employee_id)
-                .all()
-            )
-        }
     queued_ids: list[str] = []
     suppressed_count = 0
     seen_employee_ids: set[uuid.UUID] = set()
@@ -359,8 +324,6 @@ def create_campaign_run(
             suppression_code = "recipient_domain_unverified"
         elif email_hash in suppressions:
             suppression_code = "recipient_suppressed"
-        elif frequency_counts.get(str(employee.id), 0) >= policy.maximum_frequency_per_employee:
-            suppression_code = "frequency_cap_reached"
 
         attempt_status = (
             DeliveryStatus.SUPPRESSED
@@ -391,8 +354,6 @@ def create_campaign_run(
                 "delivery_format": "remote_inline_qr" if campaign.channel == Channel.QR else "html_and_text",
                 "landing_hostname": landing_domain.hostname,
                 "suppression_code": suppression_code,
-                "frequency_count": frequency_counts.get(str(employee.id), 0),
-                "frequency_limit": policy.maximum_frequency_per_employee,
             },
         )
         db.add(attempt)
@@ -540,22 +501,6 @@ def _enforce_rate_limit(db: Session, attempt: DeliveryAttempt, run: CampaignRun,
     return True
 
 
-def _inside_working_hours(run: CampaignRun, org: Organization, attempt: DeliveryAttempt) -> bool:
-    try:
-        local_now = datetime.now(timezone.utc).astimezone(ZoneInfo(org.timezone))
-    except Exception:
-        local_now = datetime.now(timezone.utc)
-    start = int(run.policy_snapshot.get("working_hours_start", 9))
-    end = int(run.policy_snapshot.get("working_hours_end", 18))
-    if start <= local_now.hour < end:
-        return True
-    next_day = local_now.date() if local_now.hour < start else local_now.date() + timedelta(days=1)
-    next_local = datetime.combine(next_day, datetime.min.time(), tzinfo=local_now.tzinfo).replace(hour=start)
-    attempt.next_attempt_at = next_local.astimezone(timezone.utc)
-    attempt.last_error_code = "outside_working_hours"
-    return False
-
-
 def _schedule_deferred_attempt(db: Session, attempt: DeliveryAttempt, run: CampaignRun) -> None:
     """Publish a replacement message before the current Service Bus message is completed."""
     db.add(
@@ -596,6 +541,11 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
         if run.status in {CampaignRunStatus.CANCELLED, CampaignRunStatus.CANCELLING}:
             attempt.status = DeliveryStatus.CANCELLED
         return attempt
+    # The removed working-hours control must not keep an older queued attempt
+    # deferred. Explicit campaign schedules and provider retry delays still apply.
+    if attempt.last_error_code == "outside_working_hours":
+        attempt.next_attempt_at = None
+        attempt.last_error_code = None
     if _utc(attempt.next_attempt_at) and _utc(attempt.next_attempt_at) > now:
         return attempt
     if _utc(run.scheduled_for) and _utc(run.scheduled_for) > now:
@@ -603,9 +553,6 @@ def process_delivery_attempt(db: Session, attempt_id: str | uuid.UUID) -> Delive
         return attempt
 
     org = db.query(Organization).filter(Organization.id == run.organization_id).one()
-    if not _inside_working_hours(run, org, attempt):
-        _schedule_deferred_attempt(db, attempt, run)
-        return attempt
     connection_id = run.delivery_snapshot.get("email_connection_id")
     connection = db.query(EmailConnection).filter(
         EmailConnection.id == (uuid.UUID(connection_id) if connection_id else None),
@@ -806,7 +753,7 @@ def process_delivery_batch(attempt_ids: list[str]) -> int:
     return processed
 
 
-def dispatch_outbox(*, limit: int = 100) -> int:
+def dispatch_outbox(*, limit: int = 100, event_type: str | None = None) -> int:
     db = SessionLocal()
     try:
         now = datetime.now(timezone.utc)
@@ -815,8 +762,12 @@ def dispatch_outbox(*, limit: int = 100) -> int:
             .filter(OutboxEvent.status == OutboxStatus.PENDING)
             .order_by(OutboxEvent.available_at.asc())
         )
+        if event_type is not None:
+            query = query.filter(OutboxEvent.event_type == event_type)
         if settings.email_delivery_backend == "database":
             query = query.filter(OutboxEvent.available_at <= now)
+        else:
+            query = query.filter(or_(OutboxEvent.event_type != "training.email", OutboxEvent.available_at <= now))
         events = query.with_for_update(skip_locked=True).limit(limit).all()
         if not events:
             return 0
@@ -829,6 +780,9 @@ def dispatch_outbox(*, limit: int = 100) -> int:
                 event.last_error = str(exc)[:2000]
                 if event.publish_attempts >= 10:
                     event.status = OutboxStatus.FAILED
+                elif event.event_type == "training.email":
+                    delay = getattr(exc, "retry_after_seconds", None) or min(900, 15 * 2 ** event.publish_attempts)
+                    event.available_at = now + timedelta(seconds=delay)
             else:
                 event.status = OutboxStatus.PUBLISHED
                 event.published_at = now
@@ -842,6 +796,11 @@ def dispatch_outbox(*, limit: int = 100) -> int:
 
 
 def _publish_event(event: OutboxEvent) -> None:
+    if event.event_type == "training.email":
+        from app.services.training_email import process_training_email
+
+        process_training_email(event.payload["source_event_id"])
+        return
     backend = settings.email_delivery_backend
     if backend == "database":
         process_delivery_batch(event.payload["attempt_ids"])

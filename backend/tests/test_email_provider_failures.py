@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import smtplib
+from contextlib import contextmanager
+from unittest.mock import Mock
+
 import httpx
 import pytest
 
 from app.models.entities import EmailConnection
 from app.models.enums import EmailProviderKind
 from app.services.email_providers.base import EmailEnvelope, ProviderError
+from app.services.email_providers.business_smtp import BusinessSmtpProvider
 from app.services.email_providers.google_workspace import GoogleWorkspaceProvider
 from app.services.email_providers.microsoft_graph import MicrosoftGraphProvider
 
@@ -82,3 +87,20 @@ def test_submission_timeout_is_unknown_and_not_retried(monkeypatch, provider_cla
         provider.send(_envelope())
     assert exc.value.retryable is False
     assert exc.value.outcome_unknown is True
+
+
+def test_smtp_disconnection_during_submission_is_unknown(monkeypatch):
+    provider = BusinessSmtpProvider(_connection(EmailProviderKind.BUSINESS_SMTP))
+    client = Mock()
+    client.send_message.side_effect = smtplib.SMTPServerDisconnected("Connection closed during message submission")
+
+    @contextmanager
+    def session():
+        yield client
+
+    monkeypatch.setattr(provider, "_session", session)
+    with pytest.raises(ProviderError) as exc:
+        provider.send(_envelope())
+    assert exc.value.code == "smtp_submission_unknown"
+    assert exc.value.outcome_unknown is True
+    assert exc.value.retryable is False

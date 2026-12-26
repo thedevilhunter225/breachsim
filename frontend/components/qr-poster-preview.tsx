@@ -18,6 +18,7 @@ type QrPayload = {
   sender_name?: string;
   from_email?: string;
   recipient?: string;
+  recipient_name?: string;
   delivery_format?: string;
 };
 
@@ -25,6 +26,7 @@ export function QrPosterPreview({ payload, compact = false }: { payload: QrPaylo
   const subject = payload.email_subject ?? payload.poster_title ?? payload.subject ?? "Security policy review required";
   const body = payload.email_body ?? payload.poster_body ?? payload.body_copy ?? "Please review the pending security notice for your account.";
   const senderName = payload.sender_name ?? "Security Operations";
+  const hasGreeting = /^\s*(?:hi|hello|dear)\s+[^\s,]+\s*[,!]/i.test(body);
 
   return (
     <div className={compact ? "space-y-3" : "grid gap-5 lg:grid-cols-[minmax(0,1fr)_260px]"}>
@@ -53,7 +55,7 @@ export function QrPosterPreview({ payload, compact = false }: { payload: QrPaylo
             </div>
 
             <div className="pt-6">
-              <p>Dear User,</p>
+              {!hasGreeting ? <p>Dear {payload.recipient_name?.trim().split(/\s+/)[0] || "Colleague"},</p> : null}
               <p className="mt-4 whitespace-pre-line">{body}</p>
               <p className="mt-4 font-semibold">Scan the QR code below with your phone camera to continue.</p>
 

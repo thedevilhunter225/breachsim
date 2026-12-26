@@ -26,6 +26,7 @@ from app.models.entities import (
     Organization,
     OrganizationDomain,
     OutboxEvent,
+    Policy,
 )
 from app.models.enums import (
     ConsentStatus,
@@ -169,7 +170,6 @@ def _smtp_campaign(client, admin_headers, monkeypatch, channel):
     health = client.post(f"/api/v1/email-connections/{connection['id']}/health", headers=admin_headers)
     assert health.json()["provider_authorized"], health.text
     monkeypatch.setattr(settings, "public_dev_base_url", f"https://{landing_domain['hostname']}")
-    monkeypatch.setattr("app.services.campaign_runs._inside_working_hours", lambda *args: True)
     counter = Mock()
     counter.eval.return_value = [1, 1, 1]
     monkeypatch.setattr("redis.Redis.from_url", lambda *args, **kwargs: counter)
@@ -312,3 +312,92 @@ def test_worker_loss_after_handoff_never_resends(client, admin_headers, monkeypa
         assert attempt.campaign_run.unknown_count == 1
         assert process_delivery_attempt(db, attempt.id).status == DeliveryStatus.UNKNOWN
     session.send_message.assert_called_once()
+
+
+@pytest.mark.parametrize("channel", ["email", "qr"])
+@pytest.mark.parametrize("saved_cap", [0, 1])
+def test_retired_launch_controls_do_not_block_delivery_but_schedules_and_retries_do(
+    client, admin_headers, monkeypatch, smtp_transport, channel, saved_cap,
+):
+    _, session = smtp_transport
+    campaign, *_ = _smtp_campaign(client, admin_headers, monkeypatch, channel)
+    monkeypatch.setattr("app.api.routes.campaigns.dispatch_outbox", lambda: 0)
+    with SessionLocal() as db:
+        organization_id = db.get(Campaign, uuid.UUID(campaign)).organization_id
+        policy = db.query(Policy).filter_by(organization_id=organization_id).one()
+        policy.maximum_frequency_per_employee = saved_cap
+        # An empty legacy send window would have deferred every send.
+        policy.working_hours_start = policy.working_hours_end = 0
+        db.commit()
+    scheduled_for = datetime.now(timezone.utc) + timedelta(hours=2)
+    response = client.post(
+        f"/api/v1/campaigns/{campaign}/runs",
+        headers={**admin_headers, "Idempotency-Key": f"retired-controls-{uuid.uuid4()}"},
+        json={"scheduled_for": scheduled_for.isoformat()},
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["queued_count"] == 1
+    assert response.json()["suppressed_count"] == 0
+    with SessionLocal() as db:
+        attempt = db.query(DeliveryAttempt).filter_by(campaign_id=uuid.UUID(campaign)).one()
+        run = attempt.campaign_run
+        assert not {
+            "maximum_frequency_per_employee", "frequency_window_days",
+            "working_hours_start", "working_hours_end",
+        }.intersection(run.policy_snapshot)
+        # An existing run can still carry the retired values in its audit snapshot.
+        run.policy_snapshot = {
+            **run.policy_snapshot,
+            "maximum_frequency_per_employee": saved_cap,
+            "working_hours_start": 0,
+            "working_hours_end": 0,
+        }
+        process_delivery_attempt(db, attempt.id)
+        assert attempt.status == DeliveryStatus.QUEUED
+        assert attempt.next_attempt_at == run.scheduled_for
+        session.send_message.assert_not_called()
+
+        attempt.last_error_code = "outside_working_hours"
+        attempt.next_attempt_at = datetime.now(timezone.utc) + timedelta(hours=3)
+        process_delivery_attempt(db, attempt.id)
+        assert attempt.next_attempt_at == run.scheduled_for
+        session.send_message.assert_not_called()
+
+        run.scheduled_for = datetime.now(timezone.utc) - timedelta(seconds=1)
+        retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        attempt.next_attempt_at = retry_at
+        attempt.last_error_code = "provider_temporarily_unavailable"
+        process_delivery_attempt(db, attempt.id)
+        assert attempt.status == DeliveryStatus.QUEUED
+        assert attempt.next_attempt_at == retry_at
+        session.send_message.assert_not_called()
+
+        attempt.last_error_code = "outside_working_hours"
+        process_delivery_attempt(db, attempt.id)
+        assert attempt.status == DeliveryStatus.ACCEPTED
+        assert attempt.next_attempt_at is None
+        assert attempt.last_error_code is None
+        session.send_message.assert_called_once()
+
+
+@pytest.mark.parametrize("channel", ["email", "qr"])
+def test_retired_launch_controls_keep_worker_consent_enforcement(
+    client, admin_headers, monkeypatch, smtp_transport, channel,
+):
+    _, session = smtp_transport
+    campaign, _, _, employee, _ = _smtp_campaign(client, admin_headers, monkeypatch, channel)
+    monkeypatch.setattr("app.api.routes.campaigns.dispatch_outbox", lambda: 0)
+    response = client.post(
+        f"/api/v1/campaigns/{campaign}/runs",
+        headers={**admin_headers, "Idempotency-Key": f"retired-controls-consent-{uuid.uuid4()}"},
+        json={},
+    )
+    assert response.status_code == 202 and response.json()["queued_count"] == 1, response.text
+    with SessionLocal() as db:
+        db.get(Employee, uuid.UUID(employee["id"])).consent_status = ConsentStatus.OPTED_OUT
+        db.commit()
+        attempt = db.query(DeliveryAttempt).filter_by(campaign_id=uuid.UUID(campaign)).one()
+        process_delivery_attempt(db, attempt.id)
+        assert attempt.status == DeliveryStatus.SUPPRESSED
+        assert attempt.last_error_code == "recipient_no_longer_eligible"
+    session.send_message.assert_not_called()

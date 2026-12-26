@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.crypto import pseudonymous_id
 from app.models.entities import (
     Campaign,
@@ -13,134 +13,150 @@ from app.models.entities import (
     Department,
     Employee,
     EventLog,
+    Organization,
     Policy,
     RiskScore,
     Scenario,
     TrainingCompletion,
 )
-from app.models.enums import PROTECTIVE_EVENT_TYPES, RISKY_EVENT_TYPES, Channel, EventType
+from app.models.enums import PROTECTIVE_EVENT_TYPES, RISKY_EVENT_TYPES, Channel, EmployeeStatus, EventType
 from app.schemas.analytics import (
     AdaptiveRecommendation,
     BehaviorSignal,
     DashboardResponse,
+    DeliveryOverview,
     DepartmentBehaviorReport,
     DepartmentInsight,
+    EmployeeRiskSummary,
     KPIBlock,
     RiskIntelligenceOverview,
     RiskIntelligenceResponse,
     TrendPoint,
 )
 from app.services.events import FAILURE_REASON_BY_TRIGGER
-from app.services.scoring import department_risk_rows
+from app.services.metrics import employee_interactions, summarize_delivery_attempts, summarize_opportunities
+
+LINK_CHANNELS = frozenset({Channel.EMAIL.value, Channel.QR.value, Channel.SMS.value})
+
+
+def _assessment_only(db: Session, organization_id) -> bool:
+    workspace = settings.email_qr_assessment_workspace
+    return bool(workspace) and db.query(Organization.slug).filter(Organization.id == organization_id).scalar() == workspace
 
 
 def build_dashboard(db: Session, organization_id) -> DashboardResponse:
     total_campaigns = db.query(Campaign).filter(Campaign.organization_id == organization_id).count()
-    total_events = db.query(EventLog).filter(EventLog.organization_id == organization_id).count()
-    delivered = db.query(EventLog).filter(EventLog.organization_id == organization_id, EventLog.event_type == EventType.DELIVERED).count()
-    clicked = db.query(EventLog).filter(EventLog.organization_id == organization_id, EventLog.event_type == EventType.CLICKED_LINK).count()
-    reported = db.query(EventLog).filter(EventLog.organization_id == organization_id, EventLog.event_type == EventType.CLICKED_REPORT).count()
+    attempts = db.query(DeliveryAttempt).join(Campaign, DeliveryAttempt.campaign_id == Campaign.id).filter(
+        Campaign.organization_id == organization_id,
+    ).all()
+    events = db.query(EventLog).filter(EventLog.organization_id == organization_id).all()
+    delivery = summarize_delivery_attempts(attempts)
+    assessment_only = _assessment_only(db, organization_id)
+    by_channel = summarize_opportunities(attempts, events, assessment_only=assessment_only)
+    reportable = sum(len(m.reportable_pairs) for channel, m in by_channel.items() if channel in LINK_CHANNELS)
+    reached = sum(len(metrics.reached_pairs) for channel, metrics in by_channel.items() if channel in LINK_CHANNELS)
+    clicked = sum(len(metrics.clicked_pairs & metrics.reached_pairs) for channel, metrics in by_channel.items() if channel in LINK_CHANNELS)
+    reported = sum(len(metrics.reported_pairs & metrics.reached_pairs) for channel, metrics in by_channel.items() if channel in LINK_CHANNELS)
     kpis = [
         KPIBlock(label="Total Campaigns", value=total_campaigns),
-        KPIBlock(label="Delivery Success", value=round((delivered / total_events * 100), 1) if total_events else 0),
-        KPIBlock(label="Click Rate", value=round((clicked / delivered * 100), 1) if delivered else 0),
-        KPIBlock(label="Report Rate", value=round((reported / delivered * 100), 1) if delivered else 0),
+        KPIBlock(label="Delivery Success", value=delivery.submission_success_rate),
+        KPIBlock(label="Click Rate", value=round(clicked / reached * 100, 1) if reached else 0.0),
+        KPIBlock(label="Report Rate", value=round(reported / reportable * 100, 1) if reportable else 0.0),
     ]
 
-    employees = db.query(Employee).filter(Employee.organization_id == organization_id).all()
+    employees = db.query(Employee).filter(
+        Employee.organization_id == organization_id, Employee.status == EmployeeStatus.ACTIVE,
+    ).all()
     risk_distribution = [
-        {"band": "0-25", "count": sum(1 for employee in employees if employee.risk_score <= 25)},
-        {"band": "26-50", "count": sum(1 for employee in employees if 26 <= employee.risk_score <= 50)},
-        {"band": "51-75", "count": sum(1 for employee in employees if 51 <= employee.risk_score <= 75)},
-        {"band": "76-100", "count": sum(1 for employee in employees if employee.risk_score >= 76)},
+        {"band": "0-24", "count": sum(1 for employee in employees if employee.risk_score < 25)},
+        {"band": "25-49", "count": sum(1 for employee in employees if 25 <= employee.risk_score < 50)},
+        {"band": "50-74", "count": sum(1 for employee in employees if 50 <= employee.risk_score < 75)},
+        {"band": "75-100", "count": sum(1 for employee in employees if employee.risk_score >= 75)},
     ]
-
-    channel_counter = Counter()
-    for row in db.query(EventLog.channel, EventLog.event_type, func.count(EventLog.id)).filter(EventLog.organization_id == organization_id).group_by(EventLog.channel, EventLog.event_type):
-        channel_counter[(row[0].value if row[0] else "unknown", row[1].value)] = row[2]
-
-    # Each channel fails and succeeds in its own vocabulary: a click on email, a scan on
-    # QR, a disclosure on a call, trusting a fake on deepfake. Roll them up so the chart
-    # compares like with like across all five.
-    #
-    # Rates are computed over distinct *people*, not events. An interactive voice or
-    # deepfake simulation records several decisions per target, so an event-over-delivery
-    # ratio would exceed 100% and make the channels incomparable.
-    risky_people: dict[str, set] = defaultdict(set)
-    protective_people: dict[str, set] = defaultdict(set)
-    sent_people: dict[str, set] = defaultdict(set)
-    attributions = db.query(EventLog.channel, EventLog.event_type, EventLog.employee_id).filter(
-        EventLog.organization_id == organization_id, EventLog.employee_id.is_not(None),
-    ).distinct()
-    for channel, event_type, employee_id in attributions:
-        channel_key = channel.value if channel else "unknown"
-        if event_type in {EventType.DELIVERED, EventType.PROVIDER_ACCEPTED}:
-            sent_people[channel_key].add(employee_id)
-        elif event_type in RISKY_EVENT_TYPES:
-            risky_people[channel_key].add(employee_id)
-        elif event_type in PROTECTIVE_EVENT_TYPES and event_type != EventType.TRAINING_COMPLETED:
-            protective_people[channel_key].add(employee_id)
-
     channel_performance = []
     for channel in [channel_enum.value for channel_enum in Channel]:
-        delivered_count = channel_counter.get((channel, "delivered"), 0)
-        risky = sum(
-            channel_counter.get((channel, event_type.value), 0) for event_type in RISKY_EVENT_TYPES
-        )
-        protective = sum(
-            channel_counter.get((channel, event_type.value), 0)
-            for event_type in PROTECTIVE_EVENT_TYPES
-            if event_type != EventType.TRAINING_COMPLETED
-        )
-        failed_people = risky_people[channel]
-        # Someone who both complied and resisted counts as a failure, not resilience.
-        resisted_people = protective_people[channel] - failed_people
-        # A recorded response establishes participation even when the transport
-        # supplied no delivery receipt. Keep the delivered count receipt-only.
-        participants = len(sent_people[channel] | failed_people | resisted_people)
+        metrics = by_channel.get(channel)
+        accepted = len(metrics.accepted_pairs) if metrics else 0
+        confirmed = len(metrics.confirmed_pairs) if metrics else 0
+        participants = len(metrics.reached_pairs) if metrics else 0
         channel_performance.append(
             {
                 "channel": channel,
-                "delivered": delivered_count,
-                "clicks": risky,
-                "risky_actions": risky,
-                "reports": protective,
-                "protective_actions": protective,
-                "failure_rate": round(len(failed_people) / participants * 100, 1) if participants else 0.0,
-                "resilience_rate": round(len(resisted_people) / participants * 100, 1) if participants else 0.0,
+                "accepted": accepted,
+                "delivered": confirmed,
+                "reached": participants,
+                "reportable_recipients": len(metrics.reportable_pairs) if metrics else 0,
+                "participants": participants,
+                "clicks": len(metrics.clicked_pairs & metrics.reached_pairs) if metrics else 0,
+                "risky_actions": metrics.risky_actions if metrics else 0,
+                "reports": len(metrics.reported_pairs & metrics.reached_pairs) if metrics else 0,
+                "protective_actions": metrics.protective_actions if metrics else 0,
+                "click_rate": metrics.click_rate if metrics else 0.0,
+                "report_rate": metrics.report_rate if metrics else 0.0,
+                "failure_rate": metrics.failure_rate if metrics else 0.0,
+                "resilience_rate": metrics.resilience_rate if metrics else 0.0,
             }
         )
 
-    dept_rows = department_risk_rows(db, organization_id)
-    vulnerable_departments = [
-        DepartmentInsight(
-            department=name,
-            avg_risk_score=avg,
-            click_rate=0,
-            report_rate=0,
-            improvement_score=max(0.0, 100.0 - avg),
+    by_department: dict[str, list[Employee]] = defaultdict(list)
+    for employee in employees:
+        if employee.department:
+            by_department[employee.department.name].append(employee)
+    score_history: dict[str, list[RiskScore]] = defaultdict(list)
+    for score in db.query(RiskScore).filter(RiskScore.organization_id == organization_id).all():
+        if score.employee_id:
+            score_history[str(score.employee_id)].append(score)
+    for history in score_history.values():
+        history.sort(key=lambda item: _as_utc(item.calculated_at))
+    vulnerable_departments = []
+    for name, group in by_department.items():
+        employee_ids = {employee.id for employee in group}
+        department_metrics = summarize_opportunities(
+            [attempt for attempt in attempts if attempt.employee_id in employee_ids],
+            [event for event in events if event.employee_id in employee_ids],
+            assessment_only=assessment_only,
         )
-        for name, avg in dept_rows
-    ]
+        eligible = sum(len(m.reportable_pairs) for channel, m in department_metrics.items() if channel in LINK_CHANNELS)
+        participants = sum(len(metrics.reached_pairs) for channel, metrics in department_metrics.items() if channel in LINK_CHANNELS)
+        clicks = sum(len(metrics.clicked_pairs & metrics.reached_pairs) for channel, metrics in department_metrics.items() if channel in LINK_CHANNELS)
+        reports = sum(len(metrics.reported_pairs & metrics.reached_pairs) for channel, metrics in department_metrics.items() if channel in LINK_CHANNELS)
+        average = round(sum(employee.risk_score for employee in group) / len(group), 1)
+        measured_changes = []
+        for employee in group:
+            history = score_history.get(str(employee.id), [])
+            if len(history) >= 2:
+                measured_changes.append(history[0].score - history[-1].score)
+        vulnerable_departments.append(DepartmentInsight(
+            department=name,
+            avg_risk_score=average,
+            click_rate=round(clicks / participants * 100, 1) if participants else 0.0,
+            report_rate=round(reports / eligible * 100, 1) if eligible else 0.0,
+            # Signed score-point reduction, not an inverse of current risk. With
+            # fewer than two measurements there is no observed change to claim.
+            improvement_score=round(sum(measured_changes) / len(measured_changes), 1) if measured_changes else 0.0,
+        ))
     vulnerable_departments.sort(key=lambda row: row.avg_risk_score, reverse=True)
 
+    interactions = employee_interactions(attempts, events)
     trend = []
     now = datetime.now(timezone.utc)
     for day_offset in range(6, -1, -1):
-        day = now - timedelta(days=day_offset)
-        count = (
-            db.query(EventLog)
-            .filter(
-                EventLog.organization_id == organization_id,
-                EventLog.occurred_at >= day.replace(hour=0, minute=0, second=0, microsecond=0),
-                EventLog.occurred_at < day.replace(hour=23, minute=59, second=59, microsecond=999999),
-            )
-            .count()
-        )
-        trend.append(TrendPoint(date=day, value=float(count)))
+        day_start = (now - timedelta(days=day_offset)).replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        count = sum(1 for event in interactions if day_start <= _as_utc(event.occurred_at) < day_end)
+        trend.append(TrendPoint(date=day_start, value=float(count)))
 
     return DashboardResponse(
         kpis=kpis,
+        delivery_overview=DeliveryOverview(
+            submitted_attempts=delivery.submitted_attempts,
+            provider_accepted=delivery.provider_accepted,
+            delivery_confirmed=delivery.delivery_confirmed,
+            bounced=delivery.bounced,
+            failed=delivery.failed,
+            unknown=delivery.unknown,
+            submission_success_rate=delivery.submission_success_rate,
+        ),
         risk_distribution=risk_distribution,
         channel_performance=channel_performance,
         vulnerable_departments=vulnerable_departments[:5],
@@ -149,14 +165,20 @@ def build_dashboard(db: Session, organization_id) -> DashboardResponse:
 
 
 def build_risk_intelligence(db: Session, organization_id, *, include_identities: bool = False) -> RiskIntelligenceResponse:
-    employees = db.query(Employee).filter(Employee.organization_id == organization_id).all()
+    employees = db.query(Employee).filter(
+        Employee.organization_id == organization_id, Employee.status == EmployeeStatus.ACTIVE,
+    ).all()
     departments = db.query(Department).filter(Department.organization_id == organization_id).all()
     events = db.query(EventLog).filter(EventLog.organization_id == organization_id).all()
+    attempts = db.query(DeliveryAttempt).join(Campaign, DeliveryAttempt.campaign_id == Campaign.id).filter(
+        Campaign.organization_id == organization_id,
+    ).all()
+    interactions = employee_interactions(attempts, events)
     adaptive_recommendations = build_adaptive_recommendations(
         db,
         organization_id,
         employees,
-        events,
+        interactions,
         include_identities=include_identities,
     )
     risk_scores = db.query(RiskScore).filter(RiskScore.organization_id == organization_id).all()
@@ -173,6 +195,29 @@ def build_risk_intelligence(db: Session, organization_id, *, include_identities:
         if employee.department_id:
             employees_by_department[str(employee.department_id)].append(employee)
 
+    activity_by_employee: dict[str, list[EventLog]] = defaultdict(list)
+    for event in interactions:
+        if event.employee_id:
+            activity_by_employee[str(event.employee_id)].append(event)
+    summaries = []
+    for employee in employees:
+        activity = activity_by_employee[str(employee.id)]
+        counts = Counter(event.event_type for event in activity)
+        employee_id, name = _reporting_identity(employee, include_identities)
+        summaries.append(EmployeeRiskSummary(
+            employee_id=employee_id,
+            employee_name=name,
+            department=employee.department.name if employee.department else None,
+            risk_score=employee.risk_score,
+            risky_actions=sum(counts[key] for key in RISKY_EVENT_TYPES),
+            link_clicks=counts[EventType.CLICKED_LINK],
+            qr_scans=counts[EventType.SCANNED_QR],
+            reports=counts[EventType.CLICKED_REPORT],
+            training_completed=counts[EventType.TRAINING_COMPLETED],
+            last_interaction_at=max((_as_utc(event.occurred_at) for event in activity), default=None),
+        ))
+    summaries.sort(key=lambda row: (-row.risk_score, row.employee_name.casefold(), row.employee_id))
+
     events_by_department: dict[str, list[EventLog]] = defaultdict(list)
     for event in events:
         if not event.employee_id:
@@ -181,13 +226,18 @@ def build_risk_intelligence(db: Session, organization_id, *, include_identities:
         if employee and employee.department_id:
             events_by_department[str(employee.department_id)].append(event)
 
-    scores_by_department: dict[str, list[RiskScore]] = defaultdict(list)
+    attempts_by_department: dict[str, list[DeliveryAttempt]] = defaultdict(list)
+    for attempt in attempts:
+        employee = employee_map.get(str(attempt.employee_id))
+        if employee and employee.department_id:
+            attempts_by_department[str(employee.department_id)].append(attempt)
+
     scores_by_employee: dict[str, list[RiskScore]] = defaultdict(list)
     for score in risk_scores:
-        if score.department_id:
-            scores_by_department[str(score.department_id)].append(score)
-        if score.employee_id:
+        if score.employee_id and str(score.employee_id) in employee_map:
             scores_by_employee[str(score.employee_id)].append(score)
+    for history in scores_by_employee.values():
+        history.sort(key=lambda item: _as_utc(item.calculated_at))
 
     completions_by_department: dict[str, list[TrainingCompletion]] = defaultdict(list)
     for completion in completions:
@@ -197,31 +247,34 @@ def build_risk_intelligence(db: Session, organization_id, *, include_identities:
 
     improving_employees = 0
     for employee in employees:
-        history = sorted(scores_by_employee.get(str(employee.id), []), key=lambda item: item.calculated_at)
+        history = scores_by_employee.get(str(employee.id), [])
         if len(history) >= 2 and history[-1].score < history[0].score:
             improving_employees += 1
 
     department_reports: list[DepartmentBehaviorReport] = []
+    assessment_only = _assessment_only(db, organization_id)
     now = datetime.now(timezone.utc)
 
     for department in departments:
         department_id = str(department.id)
         department_employees = employees_by_department.get(department_id, [])
         department_events = events_by_department.get(department_id, [])
-        department_scores = scores_by_department.get(department_id, [])
+        department_attempts = attempts_by_department.get(department_id, [])
         department_completions = completions_by_department.get(department_id, [])
 
-        delivered = sum(1 for event in department_events if event.event_type == EventType.DELIVERED)
-        opened = sum(1 for event in department_events if event.event_type == EventType.OPENED_EMAIL)
-        clicked = sum(1 for event in department_events if event.event_type == EventType.CLICKED_LINK)
-        reported = sum(1 for event in department_events if event.event_type in PROTECTIVE_EVENT_TYPES and event.event_type != EventType.TRAINING_COMPLETED)
-        risky_interactions = sum(1 for event in department_events if event.event_type in RISKY_EVENT_TYPES)
+        opportunity_metrics = summarize_opportunities(department_attempts, department_events, assessment_only=assessment_only)
+        reportable = sum(len(m.reportable_pairs) for channel, m in opportunity_metrics.items() if channel in LINK_CHANNELS)
+        reached = sum(len(metrics.reached_pairs) for channel, metrics in opportunity_metrics.items() if channel in LINK_CHANNELS)
+        clicked = sum(len(metrics.clicked_pairs & metrics.reached_pairs) for channel, metrics in opportunity_metrics.items() if channel in LINK_CHANNELS)
+        email_metrics = opportunity_metrics.get(Channel.EMAIL.value)
+        opened = len(email_metrics.opened_pairs & email_metrics.reached_pairs) if email_metrics else 0
+        email_reached = len(email_metrics.reached_pairs) if email_metrics else 0
+        reported = sum(len(metrics.reported_pairs & metrics.reached_pairs) for channel, metrics in opportunity_metrics.items() if channel in LINK_CHANNELS)
+        activity = [event for employee in department_employees for event in activity_by_employee[str(employee.id)]]
+        report_events = sum(1 for event in activity if event.event_type == EventType.CLICKED_REPORT)
+        risky_interactions = sum(1 for event in activity if event.event_type in RISKY_EVENT_TYPES)
 
-        event_counter = Counter(
-            event.event_type.value
-            for event in department_events
-            if event.event_type not in {EventType.DELIVERED, EventType.BOUNCED}
-        )
+        event_counter = Counter(event.event_type.value for event in activity)
         top_behavior_signals = [
             BehaviorSignal(label=label, value=value)
             for label, value in event_counter.most_common(4)
@@ -230,31 +283,30 @@ def build_risk_intelligence(db: Session, organization_id, *, include_identities:
         behavior_trend: list[TrendPoint] = []
         risk_trend: list[TrendPoint] = []
         for day_offset in range(6, -1, -1):
-            day = now - timedelta(days=day_offset)
-            day_start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-            day_end = day.replace(hour=23, minute=59, second=59, microsecond=999999)
+            day_start = (now - timedelta(days=day_offset)).replace(hour=0, minute=0, second=0, microsecond=0)
+            day_end = day_start + timedelta(days=1)
             behavior_count = sum(
                 1
-                for event in department_events
-                if day_start
-                <= (event.occurred_at.astimezone(timezone.utc) if event.occurred_at.tzinfo else event.occurred_at.replace(tzinfo=timezone.utc))
-                <= day_end
-                and event.event_type not in {EventType.DELIVERED, EventType.BOUNCED}
+                for event in activity
+                if day_start <= _as_utc(event.occurred_at) < day_end
             )
-            behavior_trend.append(TrendPoint(date=day, value=float(behavior_count)))
+            behavior_trend.append(TrendPoint(date=day_start, value=float(behavior_count)))
 
-            day_scores = [
-                score.score
-                for score in department_scores
-                if day_start
-                <= (score.calculated_at.astimezone(timezone.utc) if score.calculated_at.tzinfo else score.calculated_at.replace(tzinfo=timezone.utc))
-                <= day_end
-            ]
-            fallback_avg = sum(employee.risk_score for employee in department_employees) / len(department_employees) if department_employees else 0.0
-            risk_trend.append(TrendPoint(date=day, value=float(sum(day_scores) / len(day_scores)) if day_scores else float(fallback_avg)))
+            # A historical point uses each employee's last score known by that day.
+            # Never fill earlier days with the employee's present-day score.
+            as_of = min(day_end, now)
+            scores_as_of = []
+            for employee in department_employees:
+                if employee.created_at and _as_utc(employee.created_at) >= as_of:
+                    continue
+                history = scores_by_employee.get(str(employee.id), [])
+                latest = next((score.score for score in reversed(history) if _as_utc(score.calculated_at) < as_of), 0)
+                scores_as_of.append(latest)
+            historical_average = sum(scores_as_of) / len(scores_as_of) if scores_as_of else 0.0
+            risk_trend.append(TrendPoint(date=day_start, value=round(historical_average, 1)))
 
         avg_risk_score = sum(employee.risk_score for employee in department_employees) / len(department_employees) if department_employees else 0.0
-        last_activity_at = max((event.occurred_at for event in department_events), default=None)
+        last_activity_at = max((_as_utc(event.occurred_at) for event in activity), default=None)
 
         department_reports.append(
             DepartmentBehaviorReport(
@@ -262,12 +314,15 @@ def build_risk_intelligence(db: Session, organization_id, *, include_identities:
                 department=department.name,
                 employee_count=len(department_employees),
                 avg_risk_score=avg_risk_score,
-                click_rate=round((clicked / delivered * 100), 1) if delivered else 0.0,
-                report_rate=round((reported / delivered * 100), 1) if delivered else 0.0,
-                opened_email_rate=round((opened / delivered * 100), 1) if delivered else 0.0,
+                link_recipients=reached,
+                reportable_recipients=reportable,
+                email_recipients=email_reached,
+                click_rate=round(clicked / reached * 100, 1) if reached else 0.0,
+                report_rate=round(reported / reportable * 100, 1) if reportable else 0.0,
+                opened_email_rate=round(opened / email_reached * 100, 1) if email_reached else 0.0,
                 training_completion_count=len(department_completions),
                 risky_interactions=risky_interactions,
-                report_events=reported,
+                report_events=report_events,
                 last_activity_at=last_activity_at,
                 behavior_trend=behavior_trend,
                 risk_trend=risk_trend,
@@ -275,20 +330,33 @@ def build_risk_intelligence(db: Session, organization_id, *, include_identities:
             )
         )
 
-    department_reports.sort(key=lambda report: report.avg_risk_score, reverse=True)
+    department_reports.sort(key=lambda report: (-report.avg_risk_score, report.department.casefold()))
     average_risk_score = sum(employee.risk_score for employee in employees) / len(employees) if employees else 0.0
 
     return RiskIntelligenceResponse(
         overview=RiskIntelligenceOverview(
             monitored_employees=len(employees),
-            high_risk_employees=sum(1 for employee in employees if employee.risk_score >= 60),
+            high_risk_employees=sum(1 for employee in employees if employee.risk_score >= 50),
             average_risk_score=round(average_risk_score, 1),
             improving_employees=improving_employees,
-            departments_flagged=sum(1 for report in department_reports if report.avg_risk_score >= 40),
+            departments_flagged=sum(1 for report in department_reports if report.avg_risk_score >= 50),
         ),
+        can_view_identities=include_identities,
+        employee_summaries=summaries,
         department_reports=department_reports,
         adaptive_recommendations=adaptive_recommendations,
     )
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _reporting_identity(employee: Employee, include_identities: bool) -> tuple[str, str]:
+    if include_identities:
+        return str(employee.id), employee.full_name
+    label = pseudonymous_id(str(employee.organization_id), str(employee.id))[:10].upper()
+    return f"anon-{label}", f"Employee {label}"
 
 
 def build_adaptive_recommendations(
@@ -351,7 +419,6 @@ def build_adaptive_recommendations(
             recommended_theme = permitted_themes[0]
         recommended_channel = weak_channel
         recommended_difficulty = _difficulty_for_employee(employee, len(risky), len(positives))
-        likelihood = _estimate_fall_likelihood(employee.risk_score, len(risky), len(positives), trigger_counter)
         priority_score = _priority_score(employee, employee_events, event_counter, trigger_counter)
         confidence = _confidence_score(employee, employee_events, trigger_counter)
         risk_band = _risk_band(employee.risk_score)
@@ -371,11 +438,11 @@ def build_adaptive_recommendations(
                 "No risky interactions yet; using role, department, and current risk score as the cold-start signal.",
             ]
 
-        identity_label = pseudonymous_id(str(organization_id), str(employee.id))[:10].upper()
+        employee_id, name = _reporting_identity(employee, include_identities)
         recommendations.append(
             AdaptiveRecommendation(
-                employee_id=str(employee.id) if include_identities else f"anon-{identity_label}",
-                employee_name=employee.full_name if include_identities else f"Employee {identity_label}",
+                employee_id=employee_id,
+                employee_name=name,
                 employee_email=employee.email if include_identities else "",
                 department=employee.department.name if employee.department else None,
                 current_risk_score=employee.risk_score,
@@ -384,7 +451,9 @@ def build_adaptive_recommendations(
                 recommended_theme=recommended_theme,
                 recommended_channel=recommended_channel,
                 recommended_difficulty=recommended_difficulty,
-                estimated_fall_likelihood=likelihood,
+                # Older clients read this field as the risk indicator. Show the
+                # measured score once, without a baseline or repeated event weights.
+                estimated_fall_likelihood=employee.risk_score,
                 priority_score=priority_score,
                 confidence=confidence,
                 risk_band=risk_band,
@@ -397,7 +466,7 @@ def build_adaptive_recommendations(
             )
         )
 
-    recommendations.sort(key=lambda item: (item.priority_score, item.estimated_fall_likelihood, item.current_risk_score), reverse=True)
+    recommendations.sort(key=lambda item: (item.priority_score, item.current_risk_score), reverse=True)
     return recommendations[:8]
 
 
@@ -488,12 +557,6 @@ def _difficulty_for_employee(employee: Employee, risky_count: int, positive_coun
     return "low"
 
 
-def _estimate_fall_likelihood(risk_score: int, risky_count: int, positive_count: int, trigger_counter: Counter[str]) -> float:
-    repeated_trigger_boost = max(trigger_counter.values(), default=0) * 6
-    estimate = 30 + (risk_score * 0.45) + (risky_count * 8) + repeated_trigger_boost - (positive_count * 7)
-    return round(max(5, min(95, estimate)), 1)
-
-
 def _priority_score(employee: Employee, events: list[EventLog], event_counter: Counter[EventType], trigger_counter: Counter[str]) -> float:
     click_weight = event_counter.get(EventType.CLICKED_LINK, 0) * 8
     qr_weight = event_counter.get(EventType.SCANNED_QR, 0) * 7
@@ -543,8 +606,8 @@ def _risk_band(score: int) -> str:
     if score >= 50:
         return "high"
     if score >= 25:
-        return "elevated"
-    return "baseline"
+        return "moderate"
+    return "low"
 
 
 def _recommended_action(risky_count: int, positive_count: int, event_counter: Counter[EventType], priority_score: float, channel: str) -> str:

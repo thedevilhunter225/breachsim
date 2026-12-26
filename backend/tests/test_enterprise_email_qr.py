@@ -411,7 +411,7 @@ def test_remote_qr_asset_decodes_and_only_destination_open_records_scan(client, 
         assert db.query(DeliverySuppression).filter(DeliverySuppression.active.is_(True)).count() >= 1
 
 
-def test_live_launch_enforces_rolling_employee_frequency_cap(client, admin_headers):
+def test_live_launch_ignores_retired_employee_frequency_cap(client, admin_headers):
     employee = client.get("/api/v1/employees", headers=admin_headers).json()[0]
     employee_domain = employee["email"].rsplit("@", 1)[1]
     _verify_domain(client, admin_headers, hostname=employee_domain, purpose="recipient")
@@ -514,9 +514,16 @@ def test_live_launch_enforces_rolling_employee_frequency_cap(client, admin_heade
             DeliveryAttempt.campaign_run_id == uuid.UUID(second_run.json()["id"]),
             DeliveryAttempt.employee_id == uuid.UUID(first_employee["id"]),
         ).one()
-        assert attempt.status == DeliveryStatus.SUPPRESSED, attempt.preview_payload
-        assert attempt.preview_payload["suppression_code"] == "frequency_cap_reached"
-    assert second_run.json()["suppressed_count"] == 1
+        assert attempt.status == DeliveryStatus.QUEUED, attempt.preview_payload
+        assert attempt.preview_payload["suppression_code"] is None
+        assert "frequency_count" not in attempt.preview_payload
+        assert "frequency_limit" not in attempt.preview_payload
+        assert not {
+            "maximum_frequency_per_employee", "frequency_window_days",
+            "working_hours_start", "working_hours_end",
+        }.intersection(attempt.campaign_run.policy_snapshot)
+    assert second_run.json()["suppressed_count"] == 0
+    assert second_run.json()["queued_count"] == 1
 
 
 def test_cookie_authenticated_mutations_require_csrf(client):

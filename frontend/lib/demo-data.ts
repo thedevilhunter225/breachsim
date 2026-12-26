@@ -11,10 +11,10 @@ export const demoDashboard = {
     { label: "Report Rate", value: 41.2 },
   ],
   risk_distribution: [
-    { band: "0-25", count: 14 },
-    { band: "26-50", count: 21 },
-    { band: "51-75", count: 10 },
-    { band: "76-100", count: 5 },
+    { band: "0-24", count: 14 },
+    { band: "25-49", count: 21 },
+    { band: "50-74", count: 10 },
+    { band: "75-100", count: 5 },
   ],
   channel_performance: [
     { channel: "email", delivered: 68, clicks: 12, reports: 28 },

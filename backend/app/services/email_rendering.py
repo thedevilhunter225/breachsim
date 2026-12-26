@@ -95,6 +95,16 @@ def render_campaign_email(
         """
         text_action = f"{cta_text}: {landing_url}"
 
+    fallback_html = (
+        f"""
+            <p style="margin:24px 0 0;font-size:13px;line-height:20px;color:#667085;">
+              If images or buttons are blocked, use this link:<br>
+              <a href="{escape(landing_url, quote=True)}" style="color:{accent};word-break:break-all;">{escape(landing_url)}</a>
+            </p>
+        """
+        if qr_image_url
+        else ""
+    )
     footer_html = (
         '<tr><td style="padding:18px 38px;background:#f8fafc;border-top:1px solid #edf0f2;font-size:12px;'
         f'line-height:19px;color:#667085;">{escape(legal_footer)}</td></tr>'
@@ -116,10 +126,7 @@ def render_campaign_email(
             {greeting_html}
             <p style="margin:0 0 24px;">{escape(body).replace(chr(10), '<br>')}</p>
             {action_html}
-            <p style="margin:24px 0 0;font-size:13px;line-height:20px;color:#667085;">
-              If images or buttons are blocked, use this link:<br>
-              <a href="{escape(landing_url, quote=True)}" style="color:{accent};word-break:break-all;">{escape(landing_url)}</a>
-            </p>
+            {fallback_html}
           </td></tr>
           {footer_html}
         </table>

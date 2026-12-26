@@ -455,7 +455,7 @@ export function ScenarioLabConsole() {
           <div className="mt-4 grid gap-4">
             <div>
               <label className="field-label" htmlFor="gen-employee">
-                Target employee
+                {needsPersona ? "Target employee" : "Context employee"}
               </label>
               <select
                 id="gen-employee"
@@ -469,6 +469,7 @@ export function ScenarioLabConsole() {
                   </option>
                 ))}
               </select>
+              {!needsPersona ? <p className="field-hint">Used for department context and a sample preview. Choose campaign recipients in Campaigns.</p> : null}
             </div>
 
             {needsPersona ? (
@@ -749,6 +750,9 @@ function ScenarioCard({
               <p className="mt-1.5 whitespace-pre-line rounded-lg bg-surface-muted p-3.5 text-[0.85rem] leading-relaxed text-ink">
                 {version.preview_body_copy ?? version.body_copy}
               </p>
+              {["email", "qr", "sms"].includes(scenario.channel) && version.body_copy.includes("{{first_name}}") ? (
+                <p className="field-hint">Reusable template: this is a sample preview. BreachSim fills the name separately for each recipient.</p>
+              ) : null}
             </div>
 
             {isInteractive ? <InteractionScriptPreview payload={payload!} channel={scenario.channel} /> : null}
@@ -824,8 +828,8 @@ function ScenarioCard({
                 value={editForm.body_copy}
                 onChange={(event) => onEditFormChange({ ...editForm, body_copy: event.target.value })}
               />
-              {version?.rationale_metadata?.training_only === true && version.body_copy.includes("{{first_name}}") ? (
-                <p className="field-hint">BreachSim replaces <code>{"{{first_name}}"}</code> with the recipient’s first name in the preview and inbox test.</p>
+              {version?.body_copy.includes("{{first_name}}") ? (
+                <p className="field-hint">Keep <code>{"{{first_name}}"}</code> in the template. Campaign previews and messages fill each recipient’s name locally.</p>
               ) : null}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">

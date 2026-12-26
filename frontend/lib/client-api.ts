@@ -90,6 +90,7 @@ export interface EmployeeBehaviorSummary {
 
 export interface EmployeeReportEvent {
   id: string;
+  is_preview?: boolean;
   event_type: string;
   channel?: string | null;
   occurred_at: string;
@@ -339,6 +340,15 @@ export interface DeliveryAttempt {
   link_expires_at?: string | null;
 }
 
+export interface CampaignContentPreview {
+  campaign_id: string;
+  channel: string;
+  recipients: Array<{
+    employee_id: string;
+    preview_payload: DeliveryAttempt["preview_payload"];
+  }>;
+}
+
 export interface OrganizationDomain {
   id: string;
   hostname: string;
@@ -492,6 +502,10 @@ export interface MfaSetup {
 export interface ChannelPerformance {
   channel: string;
   delivered: number;
+  accepted?: number;
+  reached?: number;
+  reportable_recipients?: number;
+  participants?: number;
   clicks: number;
   reports: number;
   risky_actions?: number;
@@ -502,6 +516,15 @@ export interface ChannelPerformance {
 
 export interface DashboardData {
   kpis: Array<{ label: string; value: number; delta?: number | null }>;
+  delivery_overview?: {
+    submitted_attempts: number;
+    provider_accepted: number;
+    delivery_confirmed: number;
+    bounced: number;
+    failed: number;
+    unknown: number;
+    submission_success_rate: number;
+  };
   risk_distribution: Array<{ band: string; count: number }>;
   channel_performance: ChannelPerformance[];
   vulnerable_departments: Array<{ department: string; avg_risk_score: number; click_rate: number; report_rate: number; improvement_score: number }>;
@@ -518,6 +541,9 @@ export interface DepartmentBehaviorReport {
   department: string;
   employee_count: number;
   avg_risk_score: number;
+  link_recipients: number;
+  reportable_recipients?: number;
+  email_recipients: number;
   click_rate: number;
   report_rate: number;
   opened_email_rate: number;
@@ -553,7 +579,22 @@ export interface AdaptiveRecommendation {
   evidence: string[];
 }
 
+export interface EmployeeRiskSummary {
+  employee_id: string;
+  employee_name: string;
+  department: string | null;
+  risk_score: number;
+  risky_actions: number;
+  link_clicks: number;
+  qr_scans: number;
+  reports: number;
+  training_completed: number;
+  last_interaction_at: string | null;
+}
+
 export interface RiskIntelligenceData {
+  can_view_identities: boolean;
+  employee_summaries: EmployeeRiskSummary[];
   overview: {
     monitored_employees: number;
     high_risk_employees: number;
@@ -1136,6 +1177,13 @@ export function getCampaigns(token: string) {
   return request<Campaign[]>("/campaigns", { headers: authHeaders(token) });
 }
 
+export function getCampaignContentPreview(token: string, campaignId: string) {
+  return request<CampaignContentPreview>(`/campaigns/${campaignId}/preview`, {
+    headers: authHeaders(token),
+    cache: "no-store",
+  });
+}
+
 export function createCampaign(token: string, payload: Record<string, unknown>) {
   return request<Campaign>("/campaigns", {
     method: "POST",
@@ -1374,6 +1422,10 @@ export interface ReportableCampaign {
 
 export function getReportableCampaigns(token: string) {
   return request<ReportableCampaign[]>("/reports/campaigns", { headers: authHeaders(token) });
+}
+
+export function getMonthlyReportPeriod(token: string) {
+  return request<{ month: string; timezone: string }>("/reports/monthly/period", { headers: authHeaders(token) });
 }
 
 /**

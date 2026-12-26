@@ -3,11 +3,12 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models.entities import Department, Employee, EventLog, RiskScore, TrainingCompletion
+from app.models.entities import DeliveryAttempt, Department, Employee, EventLog, RiskScore, TrainingCompletion
 from app.models.enums import PROTECTIVE_EVENT_TYPES, RISKY_EVENT_TYPES, EventType
+from app.services.metrics import preview_filter
 
 #: Per-event contribution to an employee's risk score.
 #:
@@ -50,7 +51,12 @@ def risk_trend(db: Session, employee: Employee) -> str:
 
 
 def recalculate_employee_risk(db: Session, employee: Employee) -> RiskScore:
-    events = db.query(EventLog).filter(EventLog.employee_id == employee.id).all()
+    previews = select(DeliveryAttempt.id).where(DeliveryAttempt.employee_id == employee.id, preview_filter())
+    events = db.query(EventLog).filter(
+        EventLog.organization_id == employee.organization_id,
+        EventLog.employee_id == employee.id,
+        or_(EventLog.delivery_attempt_id.is_(None), EventLog.delivery_attempt_id.not_in(previews)),
+    ).all()
     completions = db.query(TrainingCompletion).filter(TrainingCompletion.employee_id == employee.id).count()
     breakdown = defaultdict(int)
     score = 0

@@ -12,6 +12,28 @@ export default async function TrainingPage({ params, searchParams }: {
   const { token } = await params;
   const landing = await getTrainingToken(token);
 
+  if (landing.unavailable) {
+    return (
+      <main className="page-shell grid min-h-screen place-items-center px-5 py-8 text-ink">
+        <section className="card w-full max-w-lg p-7 sm:p-9">
+          <BrandLogo tagline="" />
+          <h1 className="display-font mt-8 text-3xl font-bold tracking-tight">This link is no longer active</h1>
+          <p className="mt-3 leading-relaxed text-muted">
+            The link has expired or is unavailable. Ask your administrator for a new link.
+          </p>
+        </section>
+      </main>
+    );
+  }
+
+  if (landing.entry_redirect_path) {
+    const entryRoute = ({ email: "l", sms: "s" } as Record<string, string>)[landing.landing_type];
+    const entryPath = `/${entryRoute}/${encodeURIComponent(token)}`;
+    if (entryRoute && landing.entry_redirect_path === entryPath && (await searchParams).entry !== landing.landing_type) {
+      redirect(entryPath);
+    }
+  }
+
   if (landing.assessment_only) {
     if (!landing.sandbox_preview && landing.assessment_entry_path) {
       const entryRoute = { email: "l", qr: "q" }[landing.landing_type];
