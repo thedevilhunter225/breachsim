@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.core.config import settings
 from app.db.session import SessionLocal
-from app.models.entities import DeliveryAttempt, Employee, EventLog, LandingToken, TrainingAssignment
+from app.models.entities import DeliveryAttempt, Employee, EventLog, LandingToken, RiskScore, TrainingAssignment
 from app.models.enums import DeliveryStatus
 
 
@@ -115,4 +115,10 @@ def test_assessment_links_score_live_entries_only_and_do_not_assign_lessons(
     assert [event.event_type.value for event in _events_for(token) if event.id not in initial_ids] == ["clicked_link"]
     with SessionLocal() as db:
         assert db.query(TrainingAssignment).filter_by(employee_id=employee_id, campaign_id=campaign_id).count() == 0
-        assert db.get(Employee, employee_id).risk_score > 0
+        latest_risk = (
+            db.query(RiskScore)
+            .filter(RiskScore.employee_id == employee_id)
+            .order_by(RiskScore.created_at.desc())
+            .first()
+        )
+        assert latest_risk is not None and latest_risk.reason_breakdown.get("clicked_link", 0) > 0

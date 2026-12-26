@@ -85,7 +85,7 @@ def test_invalid_inbox_body_is_rejected_without_a_second_request(client, admin_h
         assert employee["full_name"] not in request.content.decode()
         requests.append(data["writing_instructions"])
         assert data["recipient"] == "{{first_name}}"
-        assert data["department"] == employee["department_name"]
+        assert data["department"] == (employee["department_name"] or "General")
         result = {"body": "Hi {{first_name}},\n\nPlease bring a printed copy tomorrow. Open company.invalid to confirm."}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}]})
 
@@ -180,7 +180,7 @@ def test_fixed_inbox_generation_uses_one_request(client, admin_headers, auditor_
         draft_calls.append(data["channel"])
         assert data["writing_instructions"] == payload["prompt_instructions"]
         assert data["difficulty"] == "low"
-        assert data["department"] == employee["department_name"]
+        assert data["department"] == (employee["department_name"] or "General")
         assert employee["email"] not in request.content.decode()
         assert employee["full_name"] not in request.content.decode()
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"body": notice})}}]})
