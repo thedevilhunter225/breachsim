@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -21,6 +23,7 @@ from app.services.media_generation import generate_media_for_version
 from app.services.personas import resolve_persona_for_scenario, to_context
 from app.services.policy_engine import get_or_create_policy, validate_generated_content, validate_generation_request
 from app.services.profiling import ensure_context_profile
+from app.services.prompt_privacy import mask_employee_fields
 from app.services.training_ai import (
     TRAINING_AI_THEMES,
     TrainingAIBriefError,
@@ -86,6 +89,7 @@ def generate_scenario(db: Session, *, request: ScenarioGenerateRequest, actor, l
         persona=to_context(persona, disclosure_text=organization.impersonation_disclosure_text if organization else None),
         disclosure_text=organization.impersonation_disclosure_text if organization else None,
     )
+    mask_directory = partial(mask_employee_fields, db, employee)
     if _requires_training_ai(request.channel, request.theme):
         if request.theme not in TRAINING_AI_THEMES:
             raise HTTPException(status_code=400, detail="Choose a supported theme for the AI training draft")
@@ -98,6 +102,7 @@ def generate_scenario(db: Session, *, request: ScenarioGenerateRequest, actor, l
                 instructions=request.prompt_instructions,
                 employee_name=employee.full_name,
                 employee_identifiers=(employee.email, employee.phone, employee.employee_id, employee.external_id),
+                mask_directory=mask_directory,
             )
         except TrainingAIBriefError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -109,8 +114,12 @@ def generate_scenario(db: Session, *, request: ScenarioGenerateRequest, actor, l
             raise HTTPException(status_code=502, detail=str(exc)) from exc
     else:
         provider = llm_provider or get_default_llm_provider()
+        provider_prompt = prompt
+        if not isinstance(provider, RuleBasedLLMProvider):
+            instructions, theme = mask_directory(prompt.prompt_instructions or "", prompt.theme)
+            provider_prompt = replace(prompt, prompt_instructions=instructions or None, theme=theme)
         try:
-            result = provider.generate(prompt)
+            result = provider.generate(provider_prompt)
         except LLMProviderError as exc:
             result = RuleBasedLLMProvider().generate(prompt)
             result["rationale_metadata"].update(

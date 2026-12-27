@@ -24,6 +24,7 @@ const TICKER = [
   "Business SMTP verification",
   "Unique expiring links",
   "QR code campaigns",
+  "SMS with a connected provider",
   "Per-person risk scoring",
   "Adaptive retests",
   "Evidence packs",
@@ -45,15 +46,14 @@ function Hero() {
         <div className="lp-hero-copy">
           <div className="lp-chip lp-enter" style={enter(0)}>
             <span className="lp-live-dot" aria-hidden="true" />
-            Email and QR simulations are live
+            Email, QR and SMS simulations
           </div>
           <h1 id="hero-title" className="lp-h1 lp-enter" style={enter(1)}>
             Find the click <span className="lp-h1-accent">before the attacker does.</span>
           </h1>
           <p className="lp-hero-lead lp-enter" style={enter(2)}>
-            BreachSim runs authorized phishing simulations through your own Microsoft 365, Google Workspace or business
-            mailbox, scores human risk by person and department, and turns every click into targeted training. No
-            password is ever captured.
+            See how employees respond to suspicious requests across email, QR codes and SMS. BreachSim helps you
+            compare results by department and tailor follow-up training. SMS requires a connected provider.
           </p>
           <div className="lp-hero-actions lp-enter" style={enter(3)}>
             <ConsoleLink className="lp-btn lp-btn-primary lp-btn-lg" signedOutLabel="Sign in to console" />
@@ -130,11 +130,11 @@ function PlatformSection() {
         <div className="mx-auto max-w-3xl text-center" data-reveal>
           <div className="lp-eyebrow justify-center">Command Center</div>
           <h2 id="platform-title" className="lp-h2 mt-5">
-            One console for your <span className="lp-gradient-text">whole human attack surface.</span>
+            See where your team <span className="lp-gradient-text">needs support.</span>
           </h2>
           <p className="lp-lead mx-auto mt-5">
-            See who reports, who clicks and how fast, by person and by department, and know exactly where the next
-            simulation should land.
+            Compare responses across exercises, trace risk scores to recorded actions and see which skills to
+            practice next.
           </p>
         </div>
         <ProductPreview />

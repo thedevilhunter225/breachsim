@@ -71,14 +71,14 @@ const STEPS = [
   {
     icon: Send,
     title: "Approve and launch",
-    body: "An administrator approves, then a durable run sends through your own Microsoft 365, Google Workspace or business SMTP sender, with a unique expiring link or QR code per person.",
-    tags: ["Single-admin approval", "Idempotent runs"],
+    body: "An administrator reviews the exercise and its audience before launch. Email and QR exercises use your organization’s mailbox. SMS requires separate authorization and a connected provider.",
+    tags: ["Administrator approval", "Authorized channels"],
   },
   {
     icon: Radar,
     title: "Measure and adapt",
-    body: "Deliveries, opens, clicks, scans and reports arrive as they happen. Watch risk move by person and department, then act on the adaptive retest recommendation.",
-    tags: ["Risk movement", "Adaptive retests"],
+    body: "Review employee responses separately from delivery updates. Use department trends and follow-up lessons to decide what to practice in the next exercise.",
+    tags: ["Risk trends", "Follow-up training"],
   },
 ];
 
@@ -89,9 +89,9 @@ export function WorkflowSection() {
         <SectionIntro
           id="workflow-title"
           eyebrow="How it works"
-          title="From guardrail to evidence"
-          accent="in four moves."
-          lead="Every campaign follows the same governed path, so nothing reaches an inbox that your organization has not approved."
+          title="From planning to"
+          accent="follow-up training."
+          lead="Your organization sets the scope for each exercise and reviews the results."
         />
 
         <div className="lp-steps mt-16" data-progress>
@@ -178,9 +178,9 @@ const QR_PATH = qrPattern();
 const CHANNEL_TOGGLES = [
   { label: "Email", state: "Live", on: true },
   { label: "QR code", state: "Live", on: true },
-  { label: "SMS", state: "Sandbox", on: false },
-  { label: "Voice", state: "Sandbox", on: false },
-  { label: "Synthetic video", state: "Sandbox", on: false },
+  { label: "SMS", state: "With provider", on: true },
+  { label: "Voice", state: "In development", on: false },
+  { label: "Synthetic media", state: "In development", on: false },
 ];
 
 const RISK_BARS = [72, 68, 69, 63, 58, 60, 53, 49, 45, 41];
@@ -192,9 +192,9 @@ export function CapabilitiesSection() {
         <SectionIntro
           id="capabilities-title"
           eyebrow="Capabilities"
-          title="Everything an awareness program needs."
-          accent="Nothing an attacker could use."
-          lead="BreachSim runs the full loop of simulate, measure and train, with the controls a security team needs to sign off on it."
+          title="Security awareness across"
+          accent="email, QR codes and SMS."
+          lead="Review AI-assisted scenarios, compare how employees respond and use the results to plan training."
         />
 
         <div className="mt-16 grid gap-4 lg:grid-cols-6">
@@ -269,13 +269,13 @@ export function CapabilitiesSection() {
                 </svg>
               </span>
             </div>
-            <h3 className="lp-h3 mt-6">Email and QR, from your own sender</h3>
+            <h3 className="lp-h3 mt-6">Three exercise formats</h3>
             <p className="lp-body mt-3">
-              Delivered through your organization&apos;s mailbox, with a unique, expiring link or QR code for every
-              employee and real acceptance, bounce and open tracking.
+              Your organization’s mailbox supports email and QR exercises. SMS exercises require separate
+              authorization and a connected SMS provider.
             </p>
             <ul className="mt-5 flex flex-wrap gap-1.5">
-              {["Microsoft Graph", "Gmail API", "Business SMTP"].map((provider) => (
+              {["Microsoft Graph", "Gmail API", "Business SMTP", "SMS provider"].map((provider) => (
                 <li key={provider} className="lp-tag">
                   {provider}
                 </li>
@@ -290,8 +290,8 @@ export function CapabilitiesSection() {
             </span>
             <h3 className="lp-h3 mt-6">Risk intelligence</h3>
             <p className="lp-body mt-3">
-              Every report, click and scan moves a risk score for the person and their department, and BreachSim
-              recommends who to retest next.
+              Scores start at zero and reflect recorded actions. Compare patterns across departments and review
+              recommendations for follow-up training.
             </p>
             <div className="lp-risk mt-6" aria-hidden="true">
               <div className="flex items-baseline justify-between">
@@ -320,7 +320,7 @@ export function CapabilitiesSection() {
             </p>
             <ul className="mt-5 grid gap-1.5" aria-label="Channel availability">
               {CHANNEL_TOGGLES.map((toggle) => (
-                <li key={toggle.label} className="lp-toggle-row">
+                <li key={toggle.label} className="lp-toggle-row flex-wrap gap-2">
                   <span>{toggle.label}</span>
                   <span className="flex items-center gap-2">
                     <span className="lp-mono-label">{toggle.state}</span>
@@ -470,7 +470,10 @@ const POSTURE = [
 
 const FACTS = [
   { value: "0", label: "passwords captured, by design" },
-  { value: "2", label: "live channels today: email and QR" },
+  {
+    value: String(CHANNEL_TOGGLES.filter((channel) => channel.on).length),
+    label: "exercise formats across email, QR codes and SMS",
+  },
   { value: "1", label: "administrator can approve and launch end to end" },
 ];
 

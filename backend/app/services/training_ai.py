@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
 
@@ -252,9 +253,10 @@ def _redact_recipient(text: str, name: str, identifiers: tuple[str | None, ...])
 
 
 def _private_awareness_brief(
-    instructions: str | None, *, employee_name: str, employee_identifiers: tuple[str | None, ...], department: str
+    instructions: str | None, *, employee_name: str, employee_identifiers: tuple[str | None, ...], department: str,
+    mask_directory: Callable[[str, str], tuple[str, str]] | None = None,
 ) -> tuple[str, str]:
-    """Validate a department and replace selected employee identifiers before transport."""
+    """Check the original length before expanding matches into privacy placeholders."""
     name = unicodedata.normalize("NFKC", employee_name).strip()
     department = " ".join(unicodedata.normalize("NFKC", department).split())
     department_words = set(re.findall(r"[^\W\d_]+", department.casefold()))
@@ -271,6 +273,10 @@ def _private_awareness_brief(
     brief = unicodedata.normalize("NFKC", instructions or "").replace("’", "'")
     if len(brief) > 500:
         raise TrainingAIBriefError("Keep writing instructions within 500 characters.")
+    if mask_directory is not None:
+        brief, masked_department = mask_directory(brief, department)
+        if masked_department != department:
+            department = "General"
     brief = _redact_recipient(brief, name, employee_identifiers)
     brief = " ".join(brief.split())
     words = brief.replace("{{first_name}}", "name").replace("{{private_detail}}", "information")
@@ -655,6 +661,7 @@ def generate_training_ai_scenario(
     instructions: str | None,
     employee_name: str = "",
     employee_identifiers: tuple[str | None, ...] = (),
+    mask_directory: Callable[[str, str], tuple[str, str]] | None = None,
     client: httpx.Client | None = None,
 ) -> dict:
     """Generate a fictional training draft with one model request."""
@@ -665,6 +672,7 @@ def generate_training_ai_scenario(
         employee_name=employee_name,
         employee_identifiers=employee_identifiers,
         department=department,
+        mask_directory=mask_directory,
     )
     generator = _OPENUNCENSORED
     api_key = settings.ou_api_key

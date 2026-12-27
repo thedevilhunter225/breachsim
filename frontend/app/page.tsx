@@ -3,14 +3,15 @@ import type { Metadata, Viewport } from "next";
 import { LandingPage } from "@/components/landing/landing-page";
 import "@/styles/landing.css";
 
+const description =
+  "BreachSim helps teams assess phishing risk across email, QR codes and SMS, then match training to employee responses. SMS requires a connected provider.";
+
 export const metadata: Metadata = {
   title: { absolute: "BreachSim | Human Risk Intelligence" },
-  description:
-    "Authorized phishing simulation through your own mailbox, per-person human risk scoring and adaptive awareness training, with no credential capture.",
+  description,
   openGraph: {
     title: "BreachSim | Find the click before the attacker does",
-    description:
-      "Authorized email and QR phishing simulations, human risk intelligence and adaptive training, built so the simulation can never become the attack.",
+    description,
     type: "website",
     siteName: "BreachSim",
   },
